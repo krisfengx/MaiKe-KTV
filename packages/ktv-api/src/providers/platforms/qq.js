@@ -1,0 +1,150 @@
+'use strict';
+
+const {
+  cleanKeyword, normalizeSong, okSongs, fail, authError, noPlayable, notSupported,
+  errorReason, postJson,
+} = require('./common');
+
+const API_HOST = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
+const REFERER = 'https://y.qq.com';
+const COVER = 'https://y.gtimg.cn/music/photo_new/T002R300x300M000%s.jpg';
+
+function cookieHeaders(ctx = {}) {
+  return ctx.cookie ? { Cookie: ctx.cookie } : {};
+}
+
+function parseSong(song = {}) {
+  const title = song.title || song.name || song.songname || '';
+  const id = song.mid || song.songmid || song.songMid || '';
+  if (!title || !id) return null;
+  const singers = Array.isArray(song.singer) ? song.singer : [];
+  const album = song.album || {};
+  const mv = song.mv || {};
+  const mvId = mv.vid || mv.id || null;
+  return normalizeSong({
+    platform: 'qq',
+    id,
+    title,
+    artist: singers.map((x) => x.name || x.title).filter(Boolean).join('/') || song.singername || '未知',
+    duration: song.interval || song.duration || 0,
+    hasMv: !!mvId,
+    mvId,
+    album: album.name || album.title || '',
+    cover: album.mid ? COVER.replace('%s', album.mid) : '',
+  });
+}
+
+async function search(keyword, opts = {}, ctx = {}) {
+  const kw = cleanKeyword(keyword);
+  if (!kw) return fail('请输入搜索词', 'PLATFORM_UNAVAILABLE');
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 20));
+  try {
+    const body = {
+      'music.search.SearchCgiService': {
+        method: 'DoSearchForQQMusicDesktop',
+        module: 'music.search.SearchCgiService',
+        param: { query: kw, page_num: page, num_per_page: pageSize },
+      },
+    };
+    const json = await postJson(API_HOST, body, { headers: { Referer: REFERER, ...cookieHeaders(ctx) }, fetch: opts.fetch });
+    const list = json?.['music.search.SearchCgiService']?.data?.body?.song?.list || [];
+    const songs = list.map(parseSong).filter(Boolean);
+    if (opts.onlyMv) return okSongs(songs.filter((s) => s.hasMv), list.length >= pageSize);
+    return okSongs(songs, list.length >= pageSize);
+  } catch (e) {
+    return fail('QQ音乐搜索失败: ' + e.message, errorReason(e.message));
+  }
+}
+
+async function hot(opts = {}, ctx = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 20));
+  try {
+    const body = { detail: { module: 'musicToplist.ToplistInfoServer', method: 'GetDetail', param: { topId: 26, offset: (page - 1) * pageSize, num: pageSize } } };
+    const json = await postJson(API_HOST, body, { headers: { Referer: REFERER, ...cookieHeaders(ctx) }, fetch: opts.fetch });
+    const list = json?.detail?.data?.songInfoList || [];
+    const songs = list.map(parseSong).filter(Boolean);
+    return okSongs(opts.onlyMv ? songs.filter((s) => s.hasMv) : songs, list.length >= pageSize);
+  } catch (e) {
+    return fail('QQ音乐热门榜失败: ' + e.message, errorReason(e.message));
+  }
+}
+
+/** 取流音质候选：按优先级依次尝试，QQ 对不同账号/歌曲开放的格式不一样 */
+const AUDIO_FORMATS = [
+  { prefix: 'M800', ext: '.mp3', label: '320k MP3' },
+  { prefix: 'M500', ext: '.mp3', label: '128k MP3' },
+  { prefix: 'C400', ext: '.m4a', label: 'M4A' },
+  { prefix: 'O600', ext: '.m4a', label: 'M4A' },
+];
+
+async function resolveAudio(id, opts = {}, ctx = {}) {
+  if (!id) return noPlayable('缺少 QQ音乐歌曲 id');
+  const mid = String(id);
+  const uinMatch = String(ctx.cookie || '').match(/(?:^|;\s*)uin=([^;]+)/);
+  const uin = uinMatch ? decodeURIComponent(uinMatch[1]) : '0';
+  try {
+    const filenames = AUDIO_FORMATS.map((f) => f.prefix + mid + f.ext);
+    // CgiGetVkey 的 songmid/songtype/filename 必须按位置一一对应，
+    // 一次请求多个格式，再按优先级挑第一个拿到 purl 的。
+    const body = {
+      req_0: {
+        module: 'vkey.GetVkeyServer',
+        method: 'CgiGetVkey',
+        param: {
+          guid: String(Date.now()).slice(-10),
+          songmid: filenames.map(() => mid),
+          songtype: filenames.map(() => 0),
+          filename: filenames,
+          uin,
+          loginflag: 1,
+          platform: '20',
+        },
+      },
+    };
+    const json = await postJson(API_HOST, body, { headers: { Referer: REFERER, ...cookieHeaders(ctx) }, fetch: opts.fetch });
+    const data = json?.req_0?.data || {};
+    const infos = Array.isArray(data.midurlinfo) ? data.midurlinfo : [];
+    let picked = null;
+    let pickedFmt = null;
+    for (let i = 0; i < AUDIO_FORMATS.length; i++) {
+      const info = infos.find((x) => x && x.filename === filenames[i]) || infos[i];
+      if (info && info.purl && (info.result === 0 || info.result == null)) {
+        picked = info; pickedFmt = AUDIO_FORMATS[i]; break;
+      }
+    }
+    if (!picked) {
+      if (!ctx.cookie) return authError('QQ音乐需要登录后才能播放');
+      // 不要把 QQ 返回的 CDN 调试串（如 117.32.216.110;fnameHitCache_200）直接抛给用户
+      const codes = infos.map((x) => x && x.result).filter((x) => typeof x === 'number');
+      const restricted = codes.some((c) => c === 104003 || c === 104004 || c === 101404 || c === 102001);
+      return noPlayable(restricted
+        ? 'QQ音乐：该歌曲需要 VIP 会员或受版权限制，当前账号无法播放（可换网易云/酷狗/咪咕）'
+        : 'QQ音乐没有返回播放地址（可能受版权限制）');
+    }
+    const host = (data.sip || []).find((h) => /^https?:\/\//i.test(h)) || 'http://ws.stream.qqmusic.qq.com/';
+    return { ok: true, url: host + picked.purl, quality: pickedFmt.label, format: pickedFmt.ext.slice(1) };
+  } catch (e) {
+    return fail('取 QQ音乐地址失败: ' + e.message, errorReason(e.message));
+  }
+}
+
+async function resolveMv(mvId, opts = {}, ctx = {}) {
+  if (!mvId) return notSupported('该 QQ音乐条目没有 MV');
+  try {
+    const body = { getMvUrl: { module: 'music.stream.MvUrlProxy', method: 'GetMvUrls', param: { vids: [String(mvId)], request_type: 10003 } } };
+    const json = await postJson(API_HOST, body, { headers: { Referer: REFERER, ...cookieHeaders(ctx) }, fetch: opts.fetch });
+    const data = json?.getMvUrl?.data?.[mvId] || {};
+    let url = data.mp4_url || '';
+    if (!url && Array.isArray(data.mp4)) {
+      for (let i = data.mp4.length - 1; i >= 0 && !url; i--) url = data.mp4[i]?.freeflow_url?.[0] || '';
+    }
+    if (!url) return ctx.cookie ? noPlayable('QQ音乐没有返回可播放 MV') : authError('QQ音乐 MV 需要登录后才能播放');
+    return { ok: true, url: url.startsWith('http') ? url : 'https://' + url, quality: '720' };
+  } catch (e) {
+    return fail('取 QQ音乐 MV 地址失败: ' + e.message, errorReason(e.message));
+  }
+}
+
+module.exports = { id: 'qq', label: 'QQ音乐', needsAuth: true, auth: true, mv: true, search, hot, resolveAudio, resolveMv, parseSong };
