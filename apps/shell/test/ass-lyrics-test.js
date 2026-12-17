@@ -161,9 +161,24 @@ t('显式传 undefined 不能把默认值冲掉（否则时间轴全变 0:00:00.
   assert.strictEqual(withDefaults(ROLLING_DEFAULTS, { slideMs: undefined }).slideMs, 260);
 });
 t('居中：当前行停在画面中央（y = 半高）', () => {
-  const ass = buildRollingAss(parseLrc('[00:01.00]只有一行'));
+  const oneRow = { layout: [{ align: 'center', x: 0, y: 0 }] };
+  const ass = buildRollingAss(parseLrc('[00:01.00]只有一行'), oneRow);
   assert.strictEqual(firstY(ass), ROLLING_DEFAULTS.playResY / 2, ass);
   assert.ok(ass.includes('\\an5'), '要居中对齐');
+});
+
+t('默认双行：当前行在上、下一句在下一行居中（不再左右并排）', () => {
+  const lines = parseLrc('[00:01.00]第一行\n[00:04.00]第二行');
+  const ass = buildRollingAss(lines);
+  const dy = Math.round(ROLLING_DEFAULTS.fontSize * ROLLING_DEFAULTS.lineGap);
+  const cy = ROLLING_DEFAULTS.playResY / 2;
+  const curY = Math.round(cy - dy / 2);
+  const nextY = Math.round(cy + dy / 2);
+  const cur = ass.split('\n').find((l) => l.includes(',KTV,'));
+  const dim = ass.split('\n').find((l) => l.includes(',KTVDim,'));
+  assert.ok(cur && cur.includes(`\\an5\\move(640,${curY + dy},640,${curY},0,260)`), cur);
+  assert.ok(dim && dim.includes(`\\an5\\pos(640,${nextY})`), dim);
+  assert.ok(nextY > curY, '下一句应在当前行的下方');
 });
 
 t('贴底模式：y 落到画面下方（不会盖在正中间）', () => {
@@ -174,12 +189,12 @@ t('贴底模式：y 落到画面下方（不会盖在正中间）', () => {
 
 t('滚动：当前行用 \move 从下方滑上来', () => {
   const ass = buildRollingAss(parseLrc('[00:01.00]第一行\n[00:04.00]第二行'));
-  const leftX = Math.round(ROLLING_DEFAULTS.playResX * 0.27), cy = ROLLING_DEFAULTS.playResY / 2;
   const dy = Math.round(ROLLING_DEFAULTS.fontSize * ROLLING_DEFAULTS.lineGap);
-  assert.ok(ass.includes(`\\move(${leftX},${cy + dy},${leftX},${cy},0,260)`), ass);
+  const curY = Math.round(ROLLING_DEFAULTS.playResY / 2 - dy / 2);
+  assert.ok(ass.includes(`\\move(640,${curY + dy},640,${curY},0,260)`), ass);
 });
 
-t('下一行预览：暗色样式固定在右侧', () => {
+t('下一行预览：暗色样式在下一行，到下一句开始滑入前结束', () => {
   const lines = parseLrc('[00:01.00]第一行\n[00:04.00]第二行');
   const ass = buildRollingAss(lines);
   const dim = ass.split('\n').filter((l) => l.includes(',KTVDim,'));
@@ -187,9 +202,51 @@ t('下一行预览：暗色样式固定在右侧', () => {
   const m = dim[0].match(/Dialogue: 0,([\d:.]+),([\d:.]+),KTVDim/);
   assert.ok(m, dim[0]);
   const t0 = (s) => { const [h, mm, rest] = s.split(':'); return (+h * 3600 + +mm * 60 + +rest) * 1000; };
-  const rightX = Math.round(ROLLING_DEFAULTS.playResX * 0.73);
-  assert.ok(dim[0].includes(`\\pos(${rightX},${ROLLING_DEFAULTS.playResY / 2})`), dim[0]);
-  assert.ok(Math.abs(t0(m[2]) - 4000) < 15, '预览结束时间: ' + m[2]);
+  const dy = Math.round(ROLLING_DEFAULTS.fontSize * ROLLING_DEFAULTS.lineGap);
+  const nextY = Math.round(ROLLING_DEFAULTS.playResY / 2 + dy / 2);
+  assert.ok(dim[0].includes(`\\pos(640,${nextY})`), dim[0]);
+  assert.ok(Math.abs(t0(m[2]) - 3740) < 15, '预览应在 3.74s（下一句开始滑入）结束: ' + m[2]);
+});
+
+t('自定义行布局：左/右对齐、X/Y 偏移和字号缩放生效', () => {
+  const lines = parseLrc('[00:01.00]第一行\n[00:04.00]第二行');
+  const ass = buildRollingAss(lines, {
+    fontScale: 1.5,
+    layout: [
+      { align: 'left', x: 20, y: -10 },
+      { align: 'right', x: -30, y: 15 },
+    ],
+  });
+  assert.ok(ass.includes('Style: KTV,Microsoft YaHei,69,'), '字号应乘 1.5');
+  assert.ok(ass.includes('\\an4\\move(80,402,80,298,0,260)'), '当前行左对齐 + 偏移');
+  assert.ok(ass.includes('\\an6\\pos(1190,427)'), '下一行右对齐 + 偏移');
+});
+
+t('左一句右一句：当前行按句序在布局行之间交替', () => {
+  const lines = parseLrc('[00:01.00]第一句\n[00:04.00]第二句\n[00:07.00]第三句');
+  const ass = buildRollingAss(lines, { layout: [
+    { align: 'left', x: 0, y: 0 },
+    { align: 'right', x: 0, y: 0 },
+  ] });
+  const curLines = ass.split('\n').filter((l) => l.includes(',KTV,'));
+  assert.strictEqual(curLines.length, 3);
+  assert.ok(curLines[0].includes('\\an4\\move(60,395,60,326,0,260)'), curLines[0]);
+  assert.ok(curLines[1].includes('\\an6\\move(1220,464,1220,395,0,260)'), curLines[1]);
+  assert.ok(curLines[2].includes('\\an4\\move(60,395,60,326,0,260)'), curLines[2]);
+  const dimLines = ass.split('\n').filter((l) => l.includes(',KTVDim,'));
+  assert.ok(dimLines.some((l) => l.includes('\\an6\\pos(1220,395)') && l.includes('第二句')), '第一句时第二句预览在右');
+  assert.ok(dimLines.some((l) => l.includes('\\an4\\pos(60,326)') && l.includes('第三句')), '第二句时第三句预览在左');
+});
+
+t('三行布局：第 2 行预览再下一句', () => {
+  const lines = parseLrc('[00:01.00]第一行\n[00:04.00]第二行\n[00:07.00]第三行');
+  const ass = buildRollingAss(lines, { layout: [
+    { align: 'center', x: 0, y: 0 },
+    { align: 'center', x: 0, y: 0 },
+    { align: 'center', x: 0, y: 0 },
+  ] });
+  assert.ok(ass.includes('第三行'), '应显示再下一句预览');
+  assert.ok(ass.includes('\\pos(640,360)') && ass.includes('\\pos(640,429)'), '三行应分别排在 291/360/429');
 });
 
 t('逐字时间轴不被滑入提前：用前导空格吃掉 slide 时长', () => {

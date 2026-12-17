@@ -12,7 +12,7 @@ const assert = require('assert');
 const { isTsSource } = require('../src/player');
 
 const cases = [
-  ['process.env.KTV_TEST_FILE || 'testmedia/sample.ts'', true],
+  ['testmedia/sample.ts', true],
   ['/home/ktv/cache/7005500.ts', true],
   ['http://download.origjoy.com/E/ts/35.2/crf/202607011700/480p/7789715.ts?sign=abc&t=6ab259ec', true],
   ['http://host/a/b/7789715.TS?x=1', true],

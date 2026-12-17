@@ -28,6 +28,17 @@ function unescapeHtml(s) {
     .trim();
 }
 
+/** 从分享文案里提取可读的「歌名 - 歌手」，用于链接里没有稳定 id 的平台 */
+function shareTitle(text) {
+  return String(text || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[\u3010\u3011\u3014\u3015\[\]（）()「」《》<>]/g, ' ')
+    .replace(/(分享|歌曲|单曲|链接|复制|打开|听听|来自|推荐)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
 function normalizeSong(item = {}) {
   return {
     platform: String(item.platform || ''),
@@ -39,6 +50,7 @@ function normalizeSong(item = {}) {
     mvId: item.mvId ? String(item.mvId) : null,
     album: String(item.album || '').trim(),
     cover: httpsUrl(item.cover || ''),
+    lyricUrl: item.lyricUrl ? String(item.lyricUrl) : '',
   };
 }
 
@@ -119,4 +131,5 @@ module.exports = {
   fetchText,
   fetchJson,
   postJson,
+  shareTitle,
 };

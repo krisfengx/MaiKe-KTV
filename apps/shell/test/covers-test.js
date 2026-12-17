@@ -6,6 +6,8 @@
  *   - 查不到也记一笔（否则每次翻回来都白试一遍）
  *   - 严格限速（一页 30 首，不限速会被风控）
  * 这里用假的 fetchCover，不联网。
+ * 假封面 URL 用 fake:// 而不是 https://：真实服务会把 http(s) 图片下载成本地文件，
+ * 用 https:// 假地址会让测试卡在图片下载超时上，与被测逻辑无关。
  */
 'use strict';
 
@@ -13,7 +15,8 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { CoverService } = require('../src/covers');
+const { CoverService, coverStemForItem } = require('../src/covers');
+const http = require('http');
 
 let pass = 0, fail = 0;
 async function t(name, fn) {
@@ -33,7 +36,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const calls = [];
     const svc = new CoverService({
       cacheFile,
-      fetchCover: async (n, s) => { calls.push(n + '/' + s); return 'https://img/' + n + '.jpg'; },
+      fetchCover: async (n, s) => { calls.push(n + '/' + s); return 'fake://img/' + n + '.jpg'; },
     }).init();
     const known = svc.lookup([{ id: 'a', name: '阴天', singer: '莫文蔚' }]);
     assert.deepStrictEqual(known, {}, '第一次不该有已知封面');
@@ -46,12 +49,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const ready = [];
     const svc = new CoverService({
       cacheFile: path.join(dir, 'c2.json'),
-      fetchCover: async () => 'https://img/x.jpg',
+      fetchCover: async () => 'fake://img/x.jpg',
     }).init();
     svc.onReady = (id, url) => ready.push([id, url]);
     svc.lookup([{ id: 'z', name: '歌', singer: '' }]);
     await sleep(600);
-    assert.deepStrictEqual(ready, [['z', 'https://img/x.jpg']]);
+    assert.deepStrictEqual(ready, [['z', 'fake://img/x.jpg']]);
   });
 
   await t('第二次 lookup 直接命中，不再请求', async () => {
@@ -59,13 +62,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let calls = 0;
     const svc = new CoverService({
       cacheFile: cacheFile2,
-      fetchCover: async () => { calls++; return 'https://img/a.jpg'; },
+      fetchCover: async () => { calls++; return 'fake://img/a.jpg'; },
     }).init();
     svc.lookup([{ id: 'a', name: '歌A', singer: '' }]);
     await sleep(600);
     assert.strictEqual(calls, 1);
     const known = svc.lookup([{ id: 'a', name: '歌A', singer: '' }]);
-    assert.deepStrictEqual(known, { a: 'https://img/a.jpg' }, '第二次应直接返回');
+    assert.deepStrictEqual(known, { a: 'fake://img/a.jpg' }, '第二次应直接返回');
     await sleep(500);
     assert.strictEqual(calls, 1, '不该再发请求');
   });
@@ -89,7 +92,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let calls = 0;
     const svc = new CoverService({
       cacheFile: path.join(dir, 'c5.json'),
-      fetchCover: async () => { calls++; return 'https://img/d.jpg'; },
+      fetchCover: async () => { calls++; return 'fake://img/d.jpg'; },
     }).init();
     svc.lookup([{ id: 'd', name: '并发歌', singer: '' }]);
     svc.lookup([{ id: 'd', name: '并发歌', singer: '' }]);
@@ -102,7 +105,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const stamps = [];
     const svc = new CoverService({
       cacheFile: path.join(dir, 'c6.json'),
-      fetchCover: async () => { stamps.push(Date.now()); return 'https://img/e.jpg'; },
+      fetchCover: async () => { stamps.push(Date.now()); return 'fake://img/e.jpg'; },
     }).init();
     svc.lookup([
       { id: 'r1', name: 'A', singer: '' },
@@ -119,12 +122,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await t('缓存落盘后新实例能直接命中', async () => {
     const f = path.join(dir, 'c7.json');
     let calls = 0;
-    const s1 = new CoverService({ cacheFile: f, fetchCover: async () => { calls++; return 'https://img/f.jpg'; } }).init();
+    const s1 = new CoverService({ cacheFile: f, fetchCover: async () => { calls++; return 'fake://img/f.jpg'; } }).init();
     s1.lookup([{ id: 'f1', name: '持久化', singer: '' }]);
     await sleep(600);
     await s1.save();
-    const s2 = new CoverService({ cacheFile: f, fetchCover: async () => { calls++; return 'https://img/f2.jpg'; } }).init();
-    assert.deepStrictEqual(s2.lookup([{ id: 'f1', name: '持久化', singer: '' }]), { f1: 'https://img/f.jpg' });
+    const s2 = new CoverService({ cacheFile: f, fetchCover: async () => { calls++; return 'fake://img/f2.jpg'; } }).init();
+    assert.deepStrictEqual(s2.lookup([{ id: 'f1', name: '持久化', singer: '' }]), { f1: 'fake://img/f.jpg' });
     assert.strictEqual(calls, 1, '不该再请求');
   });
 
@@ -137,6 +140,81 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(1200);
     assert.strictEqual(svc.stats().queued, 0, '队列应清空');
     assert.strictEqual(svc.stats().count, 2, '失败也要记账，避免反复重试');
+  });
+
+  await t('正在播放的封面 urgent 插队首', async () => {
+    const svc = new CoverService({
+      cacheFile: path.join(dir, 'c9.json'),
+      fetchCover: async (name) => 'fake://img/' + name,
+    }).init();
+    svc.lookup([{ id: 'n1', name: '列表封面1', singer: '' }, { id: 'n2', name: '列表封面2', singer: '' }]);
+    svc.lookup([{ id: 'cur', name: '正在播放', singer: '' }], true);
+    assert.strictEqual(svc.queue[0].id, 'cur', 'urgent 应在队首');
+  });
+
+  await t('封面文件名与缓存媒体同名，且删除媒体时一起删封面', async () => {
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      res.end(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 1)]));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+      const f = path.join(dir, 'c10.json');
+      const svc = new CoverService({
+        cacheFile: f,
+        fetchCover: async () => `http://127.0.0.1:${port}/cover.jpg`,
+      }).init();
+      svc.lookup([{ id: 'online:qq:1', name: '晴天', singer: '周杰伦', fileBase: '晴天 - 周杰伦' }]);
+      await sleep(700);
+      const coverPath = path.join(dir, 'img', '晴天 - 周杰伦.jpg');
+      assert.ok(fs.existsSync(coverPath), '封面应按媒体同名落盘');
+      assert.ok(svc.lookup([{ id: 'online:qq:1', name: '晴天', singer: '周杰伦', fileBase: '晴天 - 周杰伦' }])['online:qq:1'].startsWith('file://'));
+      const removed = svc.removeForMedia('晴天 - 周杰伦.mp3');
+      assert.ok(removed > 0, '应删除对应封面');
+      assert.ok(!fs.existsSync(coverPath), '封面文件应被删除');
+      assert.strictEqual(svc.stats().count, 0, '映射也应清掉');
+    } finally {
+      srv.close();
+    }
+  });
+
+  await t('封面文件名推导：优先 fileBase，否则 歌名 - 歌手', async () => {
+    assert.strictEqual(coverStemForItem({ name: '一眼万年', singer: '林俊杰' }), '一眼万年 - 林俊杰');
+    assert.strictEqual(coverStemForItem({ name: '晴天', singer: '周杰伦', fileBase: '晴天 - 周杰伦 (2)' }), '晴天 - 周杰伦 (2)');
+    assert.strictEqual(coverStemForItem({ name: 'a/b:c', singer: 'd' }), 'a b c - d');
+  });
+
+  await t('纯在线模式封面只留内存远程 URL，不落盘', async () => {
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      res.end(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 2)]));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const f = path.join(dir, 'c12.json');
+      const url = `http://127.0.0.1:${srv.address().port}/c.jpg`;
+      const svc = new CoverService({ cacheFile: f, fetchCover: async () => url }).init().setMemoryOnly(true);
+      svc.lookup([{ id: 'mem1', name: '纯在线', singer: '', fileBase: '纯在线' }]);
+      await sleep(500);
+      const known = svc.lookup([{ id: 'mem1', name: '纯在线', singer: '', fileBase: '纯在线' }]);
+      assert.strictEqual(known.mem1, url, '内存模式应直接返回远程 URL');
+      assert.ok(!fs.existsSync(f), '不该写 covers.json');
+      assert.ok(!fs.existsSync(path.join(dir, 'img', '纯在线.jpg')), '不该写封面图片');
+    } finally { srv.close(); }
+  });
+
+  await t('旧哈希命名封面启动迁移成同名文件', async () => {
+    const imgDir = path.join(dir, 'img');
+    fs.mkdirSync(imgDir, { recursive: true });
+    const oldFile = path.join(imgDir, 'oldhash.jpg');
+    fs.writeFileSync(oldFile, 'x');
+    const svc = new CoverService({ cacheFile: path.join(dir, 'c11.json'), fetchCover: async () => null }).init();
+    svc.map.set('online:qq:9', { url: require('url').pathToFileURL(oldFile).toString(), remote: '', at: Date.now() });
+    const moved = svc.migrateToStem('online:qq:9', '稻香 - 周杰伦');
+    assert.strictEqual(moved, 1, '应迁移 1 个');
+    assert.ok(fs.existsSync(path.join(imgDir, '稻香 - 周杰伦.jpg')), '应改成同名文件');
+    assert.ok(!fs.existsSync(oldFile), '旧哈希文件应删除');
   });
 
   fs.rmSync(dir, { recursive: true, force: true });

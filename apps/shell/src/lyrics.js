@@ -33,6 +33,9 @@ const fsp = require('fs/promises');
 const path = require('path');
 const zlib = require('zlib');
 
+/** QQ QRC 解析器版本：解析逻辑修正后 +1，让旧的错误缓存自动作废重取 */
+const QRC_PARSER_VERSION = 2;
+
 const SEARCH_API = 'https://music.163.com/api/search/get/web';
 const LYRIC_API = 'https://music.163.com/api/song/lyric';
 /** v1 接口才带 yrc（逐字时间轴），老接口只有逐行 */
@@ -168,6 +171,18 @@ function parseLrc(raw) {
   }
   return rows;
 }
+/** 逐字数据反推逐行 LRC（时间取每行第一个字） */
+function lrcFromWords(words) {
+  const fmt = (ms) => {
+    const t = Math.max(0, Number(ms) || 0);
+    const m = String(Math.floor(t / 60000)).padStart(2, '0');
+    const s = String(Math.floor((t % 60000) / 1000)).padStart(2, '0');
+    const cs = String(Math.floor((t % 1000) / 10)).padStart(2, '0');
+    return `[${m}:${s}.${cs}]`;
+  };
+  return (words || []).map((row) => `${fmt(row.time)}${(row.words || []).map((w) => w.text).join('')}`).join('\n');
+}
+
 function synthesizeWordsFromLrc(raw) {
   const rows = parseLrc(raw);
   const tokenize = (text) => String(text || '').match(/[\u4e00-\u9fff]|[a-zA-Z0-9]+|[^\s]/g) || [];
@@ -242,6 +257,9 @@ function titleMatches(query, candidate) {
  */
 const QQ_SEARCH_API = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp';
 const QQ_LYRIC_API = 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg';
+const QQ_QRC_API = 'https://c.y.qq.com/qqmusic/fcgi-bin/lyric_download.fcg';
+const QQ_DETAIL_API = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
+const { qrcDecrypt, unwrapQrc, parseQrc } = require('./qq-qrc');
 const QQ_HEADERS = {
   Referer: 'https://y.qq.com/',
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
@@ -317,6 +335,9 @@ class LyricsService {
     // 这里存 songId -> 文件名主体（不含后缀），老调用方只传 id 也能找到文件。
     this.namesPath = path.join(cacheDir, 'names.json');
     this.names = new Map();
+    // 纯在线模式：歌词只留在内存，不读也不写任何缓存文件
+    this.memoryOnly = false;
+    this.memory = new Map();
     try {
       const raw = JSON.parse(fs.readFileSync(this.namesPath, 'utf8'));
       for (const [id, base] of Object.entries(raw || {})) this.names.set(id, String(base));
@@ -329,7 +350,30 @@ class LyricsService {
     return this;
   }
 
+  /** 切换纯在线模式：开启后歌词只在内存里流转，不碰磁盘 */
+  setMemoryOnly(on) {
+    this.memoryOnly = !!on;
+    this.memory.clear();
+    return this;
+  }
+
+  _memKey(filePath) { return path.basename(String(filePath || '')); }
+
+  async _writeFile(filePath, data, enc) {
+    if (this.memoryOnly) {
+      this.memory.set(this._memKey(filePath), String(data));
+      return;
+    }
+    return fsp.writeFile(filePath, data, enc);
+  }
+
+  _readLocal(filePath) {
+    if (this.memoryOnly) return this.memory.get(this._memKey(filePath)) ?? null;
+    try { return fs.readFileSync(filePath, 'utf8'); } catch { return null; }
+  }
+
   _saveNames() {
+    if (this.memoryOnly) return;
     try {
       const out = {};
       for (const [id, base] of this.names) out[id] = base;
@@ -369,6 +413,7 @@ class LyricsService {
    * 删掉之后下次点歌会重新走候选优选，拿到干净版本。
    */
   _purgeCensoredCache() {
+    if (this.memoryOnly) return;
     let names;
     try { names = fs.readdirSync(this.cacheDir); } catch { return; }
     for (const name of names) {
@@ -383,25 +428,73 @@ class LyricsService {
     }
   }
 
+  /** 删除某首歌的全部歌词缓存（lrc / 逐字 yrc / meta / 视频 ASS 字幕） */
+  deleteCache(song) {
+    let base = '';
+    let id = '';
+    if (song && typeof song === 'object') {
+      id = String(song.id || '');
+      base = this.displayKey(song);
+    } else {
+      id = String(song || '');
+      base = id.startsWith('online:') ? this.displayKey(id) : LyricsService.safeName(id);
+    }
+    if (!base) return { ok: false, removed: 0 };
+    let removed = 0;
+    for (const suffix of ['.lrc', '.yrc.json', '.lyric-meta.json', '.karaoke.ass']) {
+      try { fs.rmSync(path.join(this.cacheDir, base + suffix), { force: true }); removed += 1; } catch { /* 忽略 */ }
+    }
+    if (id && this.names.delete(id)) this._saveNames();
+    return { ok: true, removed, base };
+  }
+
+  /** 清空平台歌词缓存；用户自己导入的歌词保留 */
+  clearAllCache() {
+    let removed = 0;
+    const removedBases = new Set();
+    let names = [];
+    try { names = fs.readdirSync(this.cacheDir); } catch { return { ok: true, removed: 0 }; }
+    const suffix = /\.(lrc|yrc\.json|lyric-meta\.json|karaoke\.ass)$/i;
+    for (const name of names) {
+      if (!suffix.test(name)) continue;
+      const base = name.replace(suffix, '');
+      try {
+        const meta = JSON.parse(fs.readFileSync(path.join(this.cacheDir, base + '.lyric-meta.json'), 'utf8'));
+        if (meta && meta.source === 'user') continue;
+      } catch { /* 无 meta 的旧缓存按普通缓存清理 */ }
+      try { fs.rmSync(path.join(this.cacheDir, name), { force: true }); removed += 1; } catch { /* 忽略 */ }
+      removedBases.add(base);
+    }
+    for (const [id, base] of this.names) {
+      if (removedBases.has(base)) this.names.delete(id);
+    }
+    this._saveNames();
+    return { ok: true, removed };
+  }
+
   _cachePath(songId) { return path.join(this.cacheDir, this.displayKey(songId) + '.lrc'); }
   _wordsPath(songId) { return path.join(this.cacheDir, this.displayKey(songId) + '.yrc.json'); }
   _metaPath(songId) { return path.join(this.cacheDir, this.displayKey(songId) + '.lyric-meta.json'); }
 
   /** 逐字歌词缓存；没有/坏了都返回 null。 */
   readWordsCache(songId) {
+    const raw = this._readLocal(this._wordsPath(songId));
+    if (!raw) return null;
     try {
-      const arr = JSON.parse(fs.readFileSync(this._wordsPath(songId), 'utf8'));
+      const arr = JSON.parse(raw);
       return Array.isArray(arr) && arr.length ? arr : null;
     } catch { return null; }
   }
 
   readMeta(songId) {
-    try { return JSON.parse(fs.readFileSync(this._metaPath(songId), 'utf8')); } catch { return null; }
+    const raw = this._readLocal(this._metaPath(songId));
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
   }
 
   /** 读本地缓存；没有返回 null。 */
   readCache(songId) {
-    try { return fs.readFileSync(this._cachePath(songId), 'utf8'); } catch { return null; }
+    return this._readLocal(this._cachePath(songId));
   }
 
   async _getJson(url) {
@@ -446,9 +539,9 @@ class LyricsService {
       const r = await this.fetchFromQQ(song.name, song.singer);
       if (!r) return { ok: false, error: miss };
       const words = synthesizeWordsFromLrc(r.lrc);
-      await fsp.writeFile(this._cachePath(song.id), r.lrc, 'utf8');
-      await fsp.writeFile(this._metaPath(song.id), JSON.stringify({ qqMid: r.qqMid, source: 'qq', wordLevel: false }), 'utf8');
-      if (words.length) await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+      await this._writeFile(this._cachePath(song.id), r.lrc, 'utf8');
+      await this._writeFile(this._metaPath(song.id), JSON.stringify({ qqMid: r.qqMid, source: 'qq', wordLevel: false }), 'utf8');
+      if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
       return { ok: true, lrc: r.lrc, words: words.length ? words : null, cached: false, source: 'qq', wordLevel: false };
     } catch {
       return { ok: false, error: miss };
@@ -466,13 +559,39 @@ class LyricsService {
   /** 按 QQ songmid 精确取歌词（当前播放的那一首，不靠搜索猜） */
   async fetchQQByMid(mid) {
     if (!mid) return null;
+
+    // ① 官方 QRC 逐字：先把 songmid 换成数字 songid，再取加密 QRC 并本地解密。
+    try {
+      const detailBody = {
+        comm: { ct: 24, cv: 0 },
+        songInfo: { module: 'music.pf_song_detail_svr', method: 'get_song_detail_yqq',
+          param: { song_type: 0, song_mid: mid, song_id: 0 } },
+      };
+      const dres = await fetch(`${QQ_DETAIL_API}?data=${encodeURIComponent(JSON.stringify(detailBody))}`,
+        { headers: QQ_HEADERS, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      const djson = await dres.json().catch(() => null);
+      const songid = djson?.songInfo?.data?.track_info?.id;
+      if (songid) {
+        const qres = await fetch(`${QQ_QRC_API}?version=15&miniversion=82&lrctype=4&musicid=${encodeURIComponent(songid)}`,
+          { headers: QQ_HEADERS, signal: AbortSignal.timeout(TIMEOUT_MS) });
+        const qtext = await qres.text();
+        const hex = /<!\[CDATA\[\s*([0-9A-Fa-f]+)/.exec(qtext)?.[1] || '';
+        const decrypted = hex ? qrcDecrypt(hex) : null;
+        const words = decrypted ? parseQrc(unwrapQrc(decrypted)) : [];
+        if (words.length) {
+          return { lrc: lrcFromWords(words), words, wordLevel: true, qqMid: mid };
+        }
+      }
+    } catch { /* QRC 失败退回普通 LRC */ }
+
+    // ② 普通逐行 LRC（官方接口，没有逐字时至少保证行级精准）
     const lres = await fetch(`${QQ_LYRIC_API}?songmid=${encodeURIComponent(mid)}&format=json&nobase64=1&g_tk=5381`,
       { headers: QQ_HEADERS, signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (!lres.ok) return null;
     const ljson = parseQQJson(await lres.text());
     const lrc = this.decodeQQText((ljson && ljson.lyric) || '');
     if (!lrc.trim()) return null;
-    return { lrc, qqMid: mid };
+    return { lrc, qqMid: mid, wordLevel: false };
   }
 
   /**
@@ -481,7 +600,9 @@ class LyricsService {
    */
   async fetchFromKuwo(kuwoId) {
     if (!kuwoId) return null;
-    const url = `https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(kuwoId)}`;
+    // ⚠️ 必须带 httpsStatus=1：酷我这个接口对老 id（如晴天 228908）不加该参数会返回
+    // {"data":null,"status":301,"msg":"音乐查询失败"}，明明能播放却拿不到歌词。
+    const url = `https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(kuwoId)}&httpsStatus=1`;
     const res = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X)', Referer: 'https://www.kuwo.cn/' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -501,6 +622,20 @@ class LyricsService {
       return `[${pad(m)}:${pad(s)}.${pad(cs)}]${text}`;
     }).filter(Boolean);
     return lines.length ? lines.join('\n') : null;
+  }
+
+  /** 咪咕搜索结果自带官方 lyricUrl，直接取官方 LRC（不猜歌、不跨版本） */
+  async fetchFromMiguUrl(url) {
+    if (!url || !/^https?:\/\//i.test(String(url))) return null;
+    try {
+      const res = await fetch(String(url), {
+        headers: { Referer: 'https://music.migu.cn/', 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      const text = await res.text();
+      if (!text.trim().startsWith('[')) return null;
+      return { lrc: text.replace(/^\uFEFF/, ''), lyricUrl: String(url), wordLevel: false };
+    } catch { return null; }
   }
 
   /**
@@ -559,16 +694,35 @@ class LyricsService {
     const artist = primarySinger(singer);
     const keyword = (title + ' ' + artist).trim();
     if (!keyword) return null;
-    const url = QQ_SEARCH_API + '?w=' + encodeURIComponent(keyword) + '&format=json&n=8&p=1&aggr=0&cr=1&new_json=1';
-    const res = await fetch(url, { headers: QQ_HEADERS, signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (!res.ok) return null;
-    const json = parseQQJson(await res.text());
-    const list = (json && json.data && json.data.song && json.data.song.list) || [];
-    if (!list.length) return null;
 
-    // 和网易云那条路一样：**标题必须像**，否则宁可不给（给错歌词比没歌词更糟）
-    const pick = list.find((s) => titleMatches(title, s.title || s.songname))
-      || list.find((s) => titleMatches(title, s.name));
+    const search = async (kw) => {
+      const url = QQ_SEARCH_API + '?w=' + encodeURIComponent(kw) + '&format=json&n=8&p=1&aggr=0&cr=1&new_json=1';
+      const res = await fetch(url, { headers: QQ_HEADERS, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      if (!res.ok) return [];
+      const json = parseQQJson(await res.text());
+      return (json && json.data && json.data.song && json.data.song.list) || [];
+    };
+    const norm = (s) => String(s || '').toLowerCase().replace(/[\s\-_·、,，/&()（）]/g, '');
+    const singerOf = (s) => (Array.isArray(s.singer) ? s.singer.map((x) => x.name || x).join(' ') : (s.singername || s.singer || ''));
+    const artistOk = (s) => {
+      if (!artist) return true;
+      const a = norm(artist), b = norm(singerOf(s));
+      return !!b && (b.includes(a) || a.includes(b));
+    };
+    const pickFrom = (list) => {
+      const titled = list.filter((s) => titleMatches(title, s.title || s.songname || s.name));
+      if (!titled.length) return null;
+      // 标题必须匹配；歌手能对上的优先，避免同名的翻唱/Live 版本串歌词
+      return titled.find(artistOk) || titled[0];
+    };
+
+    let list = await search(keyword);
+    let pick = pickFrom(list);
+    // B站 UP 主名当歌手搜不到时，退回只按歌名找并做标题匹配
+    if (!pick && artist) {
+      list = await search(title);
+      pick = pickFrom(list);
+    }
     if (!pick) return null;
     const mid = pick.songmid || pick.mid;
     if (!mid) return null;
@@ -615,9 +769,12 @@ class LyricsService {
     const bracket = name.match(/《([^》]+)》/);
     if (bracket) name = bracket[1];
     name = cleanTitle(name)
+      .replace(/^\s*【[^】]*】\s*/g, '')
       .replace(/^\s*[\u4e00-\u9fa5A-Za-z0-9]{2,8}\s*[《【(]/, '')
       .split(/\s+[-–—|]\s+/)[0]
       .replace(/[（(](?:TV|Live|现场|片段|MV|HD)[^）)]*[）)]/gi, '')
+      .replace(/(?:4K|8K|1080P|720P|超清|高清|修复版?|重制版?|完整版?)/gi, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
     let singer = primarySinger(song?.artist || song?.singer || '');
     // 上传者名字可能混进 artist，歌名里带歌手名时把它提出来
@@ -690,7 +847,17 @@ class LyricsService {
     const steps = [
       ['qq', async () => {
         const r = await this.fetchFromQQ(name, singer);
-        return r ? { lrc: r.lrc, words: null, wordLevel: false, source: 'qq', lyricId: r.qqMid } : null;
+        if (!r) return null;
+        // 拿到 songmid 后优先取 QQ 官方 QRC 逐字，逐行 LRC 由同一份逐字轴生成
+        let full = null;
+        try { full = await this.fetchQQByMid(r.qqMid); } catch { /* 退回普通 LRC */ }
+        if (full && full.lrc && full.lrc.trim()) {
+          return {
+            lrc: full.lrc, words: full.words || null, wordLevel: full.wordLevel === true,
+            source: 'qq', lyricId: r.qqMid,
+          };
+        }
+        return { lrc: r.lrc, words: null, wordLevel: false, source: 'qq', lyricId: r.qqMid };
       }],
       ['netease', async () => {
         const ids = await this.searchCandidates(name, singer);
@@ -742,7 +909,169 @@ class LyricsService {
    * @param {{id:string, name:string, singer:string}} song
    * @returns {Promise<{ok:boolean, lrc?:string, words?:Array|null, cached?:boolean, censored?:boolean, error?:string}>}
    */
+  /** 只有逐字时间轴时，也要有一份逐行 LRC：从 words 反推，保证两种模式都能用 */
+  async ensureBoth(songId, r) {
+    if (!r || !r.ok || !songId) return r;
+    let lrc = String(r.lrc || '');
+    if (!lrc.trim() && Array.isArray(r.words) && r.words.length) lrc = lrcFromWords(r.words);
+    let words = Array.isArray(r.words) && r.words.length ? r.words : synthesizeWordsFromLrc(lrc);
+    if (lrc.trim()) {
+      try { await this._writeFile(this._cachePath(songId), normalizeLyricText(lrc), 'utf8'); } catch { /* 忽略 */ }
+    }
+    if (words.length) {
+      try { await this._writeFile(this._wordsPath(songId), JSON.stringify(words), 'utf8'); } catch { /* 忽略 */ }
+    }
+    return { ...r, lrc: lrc.trim() ? normalizeLyricText(lrc) : lrc, words: words.length ? words : null };
+  }
+
+  /** 缓存是否和「取歌词的平台+id」对不上 */
+  _isStaleFor(meta, platform, id, song) {
+    if (!meta || !meta.source) return true;
+    const sid = String(id || '');
+    if (platform === 'kuwo') {
+      // 官方酷我歌词按 id 校验；官方取不到时可能落到其他平台的严格匹配歌词，
+      // 这种缓存用 searchTitle 校验，避免下次播放被误判成陈旧缓存删掉。
+      if (meta.source === 'kuwo') return String(meta.kuwoId || '') !== sid;
+      return String(meta.searchTitle || '') !== this._lyricQuery(song || {}).name;
+    }
+    if (platform === 'netease' && sid) return meta.source !== 'netease' || String(meta.neteaseId || '') !== sid;
+    if (platform === 'qq' && sid) return meta.source !== 'qq' || String(meta.qqMid || '') !== sid;
+    if (platform === 'kugou' && sid) return meta.source !== 'kugou' || String(meta.kugouHash || '') !== sid;
+    if (platform === 'migu') {
+      const url = String(song?.lyricUrl || '');
+      return meta.source !== 'migu' || (!!url && String(meta.miguUrl || '') !== url);
+    }
+    if (platform === 'bilibili') {
+      const q = this._lyricQuery(song || {});
+      return !meta.source || meta.source === 'bilibili' || String(meta.searchTitle || '') !== q.name;
+    }
+    return false;
+  }
+
+  /** 音源回退到别的平台时，原始平台是第二歌词源（例如网易云回退酷我音频） */
+  _secondaryLyric(song) {
+    const origPlatform = String(song?.platform || '');
+    const origId = String(song?.platformId || '').replace(/^online:[^:]+:/, '');
+    if (!origPlatform || !origId) return null;
+    const primaryPlatform = String(song?.lyricPlatform || song?.platform || '');
+    const primaryId = String(song?.lyricId || origId).replace(/^online:[^:]+:/, '');
+    return origPlatform === primaryPlatform && origId === primaryId ? null : { platform: origPlatform, id: origId };
+  }
+
+  async _trySecondary(song) {
+    const sec = this._secondaryLyric(song);
+    if (!sec) return null;
+    try {
+      if (sec.platform === 'netease') return await this.fetchBundle(sec.id);
+      if (sec.platform === 'qq') return await this.fetchQQByMid(sec.id);
+      if (sec.platform === 'kugou') return await this.fetchFromKugou(sec.id, song);
+      if (sec.platform === 'migu') return await this.fetchFromMiguUrl(song.lyricUrl);
+      if (sec.platform === 'kuwo') {
+        const lrc = await this.fetchFromKuwo(sec.id);
+        return lrc ? { lrc, yrc: '', source: 'kuwo' } : null;
+      }
+    } catch { /* 第二歌词源失败就当没有 */ }
+    return null;
+  }
+
+  async _saveSecondary(song, found) {
+    if (!found || !String(found.lrc || '').trim()) return null;
+    const sec = this._secondaryLyric(song);
+    if (!sec) return null;
+    const lrc = normalizeLyricText(found.lrc);
+    const yrcWords = (Array.isArray(found.words) && found.words.length) ? found.words : parseYrc(found.yrc || '');
+    const words = yrcWords.length ? yrcWords : synthesizeWordsFromLrc(lrc);
+    const meta = sec.platform === 'netease' ? { neteaseId: sec.id, source: 'netease', wordLevel: yrcWords.length > 0 }
+      : sec.platform === 'qq' ? { qqMid: sec.id, source: 'qq', wordLevel: found.wordLevel === true,
+        ...(found.wordLevel === true ? { qrcParser: QRC_PARSER_VERSION } : {}) }
+        : sec.platform === 'kugou' ? { kugouHash: sec.id, source: 'kugou', wordLevel: yrcWords.length > 0 }
+          : sec.platform === 'migu' ? { miguUrl: song.lyricUrl || '', source: 'migu', wordLevel: false }
+            : { kuwoId: sec.id, source: 'kuwo', wordLevel: false };
+    await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+    await this._writeFile(this._metaPath(song.id), JSON.stringify(meta), 'utf8');
+    if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+    return { ok: true, lrc, words: words.length ? words : null, cached: false,
+      source: sec.platform, wordLevel: yrcWords.length > 0, fallbackToOriginalPlatform: true };
+  }
+
+  /**
+   * 导入用户自己的歌词文件：
+   *  - .lrc/.txt：逐行 LRC（若内容本身是 YRC 格式会自动按逐字解析）
+   *  - .yrc：官方逐字文本格式 [start,dur](start,dur,0)字...
+   *  - .json：本应用缓存的逐字数组，或 { lrc, words } 对象
+   * 导入后 source='user'，永久优先于平台缓存；有逐字数据时 wordLevel=true，任何模式都优先逐字。
+   */
+  async importFromFile(songId, filePath, song = null) {
+    if (!songId) return { ok: false, error: '缺少曲目信息' };
+    if (song) this.remember(song);
+    let raw = '';
+    try { raw = fs.readFileSync(String(filePath), 'utf8').replace(/^\uFEFF/, ''); }
+    catch (e) { return { ok: false, error: '读取歌词文件失败：' + e.message }; }
+    if (!raw.trim()) return { ok: false, error: '歌词文件是空的' };
+
+    const ext = String(filePath).toLowerCase().split('.').pop();
+    let lrc = '';
+    let words = null;
+    let wordLevel = false;
+
+    const parseWordArray = (arr) => {
+      if (!Array.isArray(arr) || !arr.length) return null;
+      const rows = arr.filter((r) => r && typeof r === 'object' && Array.isArray(r.words));
+      if (!rows.length) return null;
+      return rows.map((r) => ({
+        time: Number(r.time) || 0,
+        duration: Number(r.duration) || 0,
+        words: r.words.filter((w) => w && w.text).map((w) => ({
+          text: String(w.text), t: Number(w.t) || 0, d: Math.max(10, Number(w.d) || 10),
+        })),
+      })).filter((r) => r.words.length);
+    };
+
+    const trimmed = raw.trim();
+    if (ext === 'json' || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const j = JSON.parse(trimmed);
+        if (Array.isArray(j)) {
+          words = parseWordArray(j);
+        } else if (j && typeof j === 'object') {
+          words = parseWordArray(j.words || j.wordLines || j.yrcWords);
+          if (typeof j.lrc === 'string') lrc = normalizeLyricText(j.lrc);
+          else if (typeof j.lyric === 'string') lrc = normalizeLyricText(j.lyric);
+          else if (typeof j.text === 'string') lrc = normalizeLyricText(j.text);
+        }
+      } catch { /* 按文本格式继续尝试 */ }
+    }
+    if (!words || !words.length) {
+      // YRC 逐字格式（含 .yrc 或扩展名写错的情况）
+      if (ext === 'yrc' || /^\s*\[\d+,\d+\]\(/.test(trimmed) || /\[\d+,\d+\]\([\s\S]*?\)/.test(trimmed)) {
+        const parsed = parseYrc(trimmed);
+        if (parsed.length) words = parsed;
+      }
+    }
+    if (words && words.length) {
+      wordLevel = true;
+      if (!lrc.trim()) lrc = lrcFromWords(words);
+    } else if (!lrc.trim()) {
+      lrc = normalizeLyricText(raw);
+    }
+    if (!lrc.trim() && (!words || !words.length)) return { ok: false, error: '没有解析出有效歌词' };
+    if (!words || !words.length) words = synthesizeWordsFromLrc(lrc);
+
+    await this._writeFile(this._cachePath(songId), normalizeLyricText(lrc), 'utf8');
+    if (words.length) await this._writeFile(this._wordsPath(songId), JSON.stringify(words), 'utf8');
+    await this._writeFile(this._metaPath(songId), JSON.stringify({
+      source: 'user', imported: true, wordLevel, importedAt: Date.now(),
+      importedFile: String(filePath).split(/[\\/]/).pop() || '',
+    }), 'utf8');
+    return { ok: true, lrc: normalizeLyricText(lrc), words: words.length ? words : null, wordLevel, source: 'user' };
+  }
+
   async get(song) {
+    const r = await this._getInternal(song);
+    return this.ensureBoth(song?.id, r);
+  }
+
+  async _getInternal(song) {
     if (!song || !song.id) return { ok: false, error: '缺少曲目信息' };
     this.remember(song);
 
@@ -756,19 +1085,26 @@ class LyricsService {
     let cached = this.readCache(song.id);
     if (cached) {
       const meta = this.readMeta(song.id) || {};
-      let stale = false;
-      if (lyricPlatform === 'kuwo') {
-        stale = meta.source !== 'kuwo' || String(meta.kuwoId || '') !== kuwoId;
-      } else if (lyricPlatform === 'netease' && lyricId) {
-        stale = String(meta.neteaseId || '') !== lyricId || (!!meta.source && meta.source !== 'netease');
-      } else if (lyricPlatform === 'qq' && lyricId) {
-        stale = String(meta.qqMid || '') !== lyricId || (!!meta.source && meta.source !== 'qq');
-      } else if (lyricPlatform === 'kugou' && lyricId) {
-        stale = meta.source !== 'kugou' || String(meta.kugouHash || '') !== lyricId;
-      } else if (lyricPlatform === 'bilibili') {
-        const q = this._lyricQuery(song);
-        stale = !meta.source || meta.source === 'bilibili' || String(meta.searchTitle || '') !== q.name;
+      // 用户导入的歌词永远优先，不做平台来源校验、不自动覆盖
+      if (meta.source === 'user') {
+        const norm = normalizeLyricText(cached);
+        const words = this.readWordsCache(song.id) || synthesizeWordsFromLrc(norm);
+        return {
+          ok: true, lrc: norm, words: words.length ? words : null, cached: true,
+          source: 'user', wordLevel: meta.wordLevel === true, imported: true,
+        };
       }
+      const primaryStale = this._isStaleFor(meta, lyricPlatform, lyricId || kuwoId, song);
+      const sec = this._secondaryLyric(song);
+      const secondaryStale = !sec || this._isStaleFor(meta, sec.platform, sec.id, song);
+      // 音源回退到别的平台时，原平台歌词是合法的第二来源，不能一上来就删掉
+      // B站旧缓存可能只存了逐行：来源平台本来有官方逐字（QQ QRC / 网易云 YRC / 酷狗 KRC）时重取升级
+      const biliUpgrade = lyricPlatform === 'bilibili' && meta.wordLevel !== true
+        && ['qq', 'netease', 'kugou'].includes(String(meta.source || ''));
+      // QQ QRC 旧解析器会把多字词截成单字（韩文/英文歌尤其明显），升级后自动重取
+      const qqQrcStale = meta.source === 'qq' && meta.wordLevel === true
+        && Number(meta.qrcParser || 0) < QRC_PARSER_VERSION;
+      const stale = (primaryStale && secondaryStale) || biliUpgrade || qqQrcStale;
       if (stale) {
         for (const fp of [this._cachePath(song.id), this._wordsPath(song.id), this._metaPath(song.id)]) {
           try { await fsp.rm(fp, { force: true }); } catch { /* 忽略 */ }
@@ -781,7 +1117,7 @@ class LyricsService {
       const norm = normalizeLyricText(cached);
       if (norm !== cached) {
         cached = norm;
-        try { await fsp.writeFile(this._cachePath(song.id), norm, 'utf8'); } catch { /* 忽略 */ }
+        try { await this._writeFile(this._cachePath(song.id), norm, 'utf8'); } catch { /* 忽略 */ }
       }
       const meta = this.readMeta(song.id) || {};
       const words = this.readWordsCache(song.id);
@@ -810,26 +1146,54 @@ class LyricsService {
       const words = found.wordLevel && Array.isArray(found.words) && found.words.length
         ? found.words : synthesizeWordsFromLrc(lrc);
       const q = this._lyricQuery(song);
-      await fsp.writeFile(this._cachePath(song.id), lrc, 'utf8');
-      await fsp.writeFile(this._metaPath(song.id), JSON.stringify({
+      await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+      await this._writeFile(this._metaPath(song.id), JSON.stringify({
         source: found.source, lyricId: found.lyricId, searchTitle: q.name, wordLevel: found.wordLevel,
       }), 'utf8');
-      if (words.length) await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+      if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
       return { ok: true, lrc, words: words.length ? words : null, wordLevel: found.wordLevel,
         cached: false, source: found.source, lyricId: found.lyricId };
     }
 
     const task = (async () => {
       try {
-        // ① 酷我回退音频：用酷我该曲目自己的歌词，保证与实际播放的版本对齐
+        // ① 酷我音频：优先用该曲目自己的歌词，保证与实际播放的版本对齐
         if (lyricPlatform === 'kuwo') {
-          const lrc = await this.fetchFromKuwo(kuwoId).catch(() => null);
-          if (!lrc) return { ok: false, reason: 'NO_LYRICS', error: '未找到与当前酷我音频匹配的歌词' };
-          const words = synthesizeWordsFromLrc(lrc);
-          await fsp.writeFile(this._cachePath(song.id), lrc, 'utf8');
-          await fsp.writeFile(this._metaPath(song.id), JSON.stringify({ source: 'kuwo', kuwoId, wordLevel: false }), 'utf8');
-          if (words.length) await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
-          return { ok: true, lrc, words: words.length ? words : null, cached: false, source: 'kuwo', wordLevel: false };
+          let kwLrc = await this.fetchFromKuwo(kuwoId).catch(() => null);
+          let kwId = kuwoId;
+          // 有些老曲目的 platformId 不是歌词接口认的 id，按歌名/歌手再搜一次酷我 id
+          if (!kwLrc) {
+            const altId = await this.searchKuwoId(song.name || song.title, song.singer || song.artist).catch(() => null);
+            if (altId && altId !== kuwoId) {
+              kwLrc = await this.fetchFromKuwo(altId).catch(() => null);
+              if (kwLrc) kwId = altId;
+            }
+          }
+          // 酷我官方歌词确实没有时，再按严格歌名/歌手去其他平台找一份；只要能播就尽量给歌词
+          if (!kwLrc) {
+            const found = await this.findLyricsAcrossPlatforms(song).catch(() => null);
+            if (found && String(found.lrc || '').trim()) {
+              const lrc = normalizeLyricText(found.lrc);
+              const foundWords = Array.isArray(found.words) && found.words.length
+                ? found.words : (parseYrc(found.yrc || ''));
+              const words = foundWords.length ? foundWords : synthesizeWordsFromLrc(lrc);
+              const q = this._lyricQuery(song);
+              await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+              await this._writeFile(this._metaPath(song.id), JSON.stringify({
+                source: found.source, lyricId: found.lyricId || '', searchTitle: q.name,
+                wordLevel: foundWords.length > 0,
+              }), 'utf8');
+              if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+              return { ok: true, lrc, words: words.length ? words : null, cached: false,
+                source: found.source, wordLevel: foundWords.length > 0 };
+            }
+            return { ok: false, reason: 'NO_LYRICS', error: '未找到与当前酷我音频匹配的歌词' };
+          }
+          const words = synthesizeWordsFromLrc(kwLrc);
+          await this._writeFile(this._cachePath(song.id), kwLrc, 'utf8');
+          await this._writeFile(this._metaPath(song.id), JSON.stringify({ source: 'kuwo', kuwoId: kwId, wordLevel: false }), 'utf8');
+          if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+          return { ok: true, lrc: kwLrc, words: words.length ? words : null, cached: false, source: 'kuwo', wordLevel: false };
         }
 
         // ①.5 酷狗：按歌曲 hash 精确取酷狗自己的歌词（严格对应实际播放的音频/MV）
@@ -840,10 +1204,23 @@ class LyricsService {
           const wordLevel = kg.wordLevel === true;
           const words = wordLevel && Array.isArray(kg.words) && kg.words.length
             ? kg.words : synthesizeWordsFromLrc(lrc);
-          await fsp.writeFile(this._cachePath(song.id), lrc, 'utf8');
-          await fsp.writeFile(this._metaPath(song.id), JSON.stringify({ source: 'kugou', kugouHash: lyricId, wordLevel }), 'utf8');
-          if (words.length) await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+          await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+          await this._writeFile(this._metaPath(song.id), JSON.stringify({ source: 'kugou', kugouHash: lyricId, wordLevel }), 'utf8');
+          if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
           return { ok: true, lrc, words: words.length ? words : null, cached: false, source: 'kugou', wordLevel };
+        }
+
+        // ①.6 咪咕：搜索结果自带官方 lyricUrl，直接按该 URL 取官方歌词
+        if (lyricPlatform === 'migu') {
+          const mg = song.lyricUrl ? await this.fetchFromMiguUrl(song.lyricUrl).catch(() => null) : null;
+          if (mg && mg.lrc.trim()) {
+            const lrc = normalizeLyricText(mg.lrc);
+            const words = synthesizeWordsFromLrc(lrc);
+            await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+            await this._writeFile(this._metaPath(song.id), JSON.stringify({ source: 'migu', miguUrl: mg.lyricUrl, wordLevel: false }), 'utf8');
+            if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+            return { ok: true, lrc, words: words.length ? words : null, cached: false, source: 'migu', wordLevel: false };
+          }
         }
 
         // ② QQ 音乐：优先用当前播放歌曲的 songmid 精确取歌词（不能靠搜索首条，容易串版本）
@@ -852,11 +1229,15 @@ class LyricsService {
           if (!qq) qq = await this.fetchFromQQ(song.name, song.singer).catch(() => null);
           if (qq && qq.lrc.trim()) {
             const lrc = normalizeLyricText(qq.lrc);
-            const words = synthesizeWordsFromLrc(lrc);
-            await fsp.writeFile(this._cachePath(song.id), lrc, 'utf8');
-            await fsp.writeFile(this._metaPath(song.id), JSON.stringify({ qqMid: qq.qqMid, source: 'qq', wordLevel: false }), 'utf8');
-            if (words.length) await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
-            return { ok: true, lrc, words: words.length ? words : null, cached: false, source: 'qq', wordLevel: false, qqMid: qq.qqMid };
+            const realWords = Array.isArray(qq.words) && qq.words.length ? qq.words : null;
+            const words = realWords || synthesizeWordsFromLrc(lrc);
+            const wordLevel = realWords ? true : false;
+            await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+            const metaOut = { qqMid: qq.qqMid, source: 'qq', wordLevel };
+            if (wordLevel) metaOut.qrcParser = QRC_PARSER_VERSION;
+            await this._writeFile(this._metaPath(song.id), JSON.stringify(metaOut), 'utf8');
+            if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+            return { ok: true, lrc, words: words.length ? words : null, cached: false, source: 'qq', wordLevel, qqMid: qq.qqMid };
           }
           return { ok: false, reason: 'NO_LYRICS', error: 'QQ音乐未找到这首歌的歌词' };
         }
@@ -869,9 +1250,9 @@ class LyricsService {
             const yrcWords = parseYrc(exact.yrc);
             const wordLevel = yrcWords.length > 0;
             const words = wordLevel ? yrcWords : synthesizeWordsFromLrc(lrc);
-            await fsp.writeFile(this._cachePath(song.id), lrc, 'utf8');
-            await fsp.writeFile(this._metaPath(song.id), JSON.stringify({ neteaseId: lyricId, source: 'netease', wordLevel }), 'utf8');
-            if (words.length) await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+            await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+            await this._writeFile(this._metaPath(song.id), JSON.stringify({ neteaseId: lyricId, source: 'netease', wordLevel }), 'utf8');
+            if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
             return {
               ok: true, lrc, words: words.length ? words : null, cached: false,
               source: 'netease', wordLevel, neteaseId: lyricId, censored: looksCensored(lrc),
@@ -909,9 +1290,9 @@ class LyricsService {
           if (qq && !looksCensored(qq.lrc)) {
             const lrc = normalizeLyricText(qq.lrc);
             const words = synthesizeWordsFromLrc(lrc);
-            await fsp.writeFile(this._cachePath(song.id), lrc, 'utf8');
-            await fsp.writeFile(this._metaPath(song.id), JSON.stringify({ qqMid: qq.qqMid, source: 'qq', wordLevel: false }), 'utf8');
-            if (words.length) await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+            await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+            await this._writeFile(this._metaPath(song.id), JSON.stringify({ qqMid: qq.qqMid, source: 'qq', wordLevel: false }), 'utf8');
+            if (words.length) await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
             return { ok: true, lrc, words: words.length ? words : null, cached: false, source: 'qq', wordLevel: false, qqMid: qq.qqMid };
           }
         }
@@ -920,10 +1301,10 @@ class LyricsService {
         const yrcWords = parseYrc(chosen.yrc);
         const wordLevel = yrcWords.length > 0;
         const words = wordLevel ? yrcWords : synthesizeWordsFromLrc(lrc);
-        await fsp.writeFile(this._cachePath(song.id), lrc, 'utf8');
-        await fsp.writeFile(this._metaPath(song.id), JSON.stringify({ neteaseId: chosenId, source: 'netease', wordLevel }), 'utf8');
+        await this._writeFile(this._cachePath(song.id), lrc, 'utf8');
+        await this._writeFile(this._metaPath(song.id), JSON.stringify({ neteaseId: chosenId, source: 'netease', wordLevel }), 'utf8');
         if (words.length) {
-          await fsp.writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
+          await this._writeFile(this._wordsPath(song.id), JSON.stringify(words), 'utf8');
         }
         return {
           ok: true, lrc, words: words.length ? words : null,
@@ -937,7 +1318,17 @@ class LyricsService {
     })();
 
     this._pending.set(song.id, task);
-    return task;
+    const result = await task;
+    // 回退音源的平台没歌词时，退回原始平台（例如网易云音频回退酷我后，
+    // 酷我这首没歌词，就用原来网易云那首的逐字歌词）。
+    if (result.ok && result.wordLevel === true) return result;
+    // 原始平台可能给真逐字（yrc），回退平台往往只有逐行——逐字优先。
+    if ((!result.ok && result.reason === 'NO_LYRICS') || result.ok) {
+      const secondary = await this._trySecondary(song);
+      const saved = secondary ? await this._saveSecondary(song, secondary) : null;
+      if (saved && (!result.ok || saved.wordLevel === true)) return saved;
+    }
+    return result;
   }
 
   /**
@@ -963,12 +1354,12 @@ class LyricsService {
         if (!words.length) words = synthesizeWordsFromLrc(this.readCache(songId) || bundle.lrc);
         if (!words.length) return null;
         const oldMeta = this.readMeta(songId) || {};
-        await fsp.writeFile(this._metaPath(songId), JSON.stringify({
+        await this._writeFile(this._metaPath(songId), JSON.stringify({
           ...oldMeta, neteaseId: id, source: oldMeta.source || 'netease',
           // 只有真拿到 yrc 才算逐字；合成的字轴不能在 auto 模式下冒充逐字歌词
           wordLevel: realWordLevel || oldMeta.wordLevel === true,
         }), 'utf8');
-        await fsp.writeFile(this._wordsPath(songId), JSON.stringify(words), 'utf8');
+        await this._writeFile(this._wordsPath(songId), JSON.stringify(words), 'utf8');
         try { this.onWordsReady?.(songId, words); } catch { /* 回调失败不影响缓存 */ }
         return words;
       } catch { return null; } finally { this._pending.delete(key); }
@@ -988,9 +1379,9 @@ class LyricsService {
         if (!kg?.wordLevel || !kg.words?.length) return null;
         const lrc = normalizeLyricText(kg.lrc);
         const oldMeta = this.readMeta(songId) || {};
-        await fsp.writeFile(this._cachePath(songId), lrc, 'utf8');
-        await fsp.writeFile(this._metaPath(songId), JSON.stringify({ ...oldMeta, wordLevel: true }), 'utf8');
-        await fsp.writeFile(this._wordsPath(songId), JSON.stringify(kg.words), 'utf8');
+        await this._writeFile(this._cachePath(songId), lrc, 'utf8');
+        await this._writeFile(this._metaPath(songId), JSON.stringify({ ...oldMeta, wordLevel: true }), 'utf8');
+        await this._writeFile(this._wordsPath(songId), JSON.stringify(kg.words), 'utf8');
         try { this.onWordsReady?.(songId, kg.words); } catch { /* 回调失败不影响缓存 */ }
         return kg.words;
       } catch { return null; } finally { this._pending.delete(key); }

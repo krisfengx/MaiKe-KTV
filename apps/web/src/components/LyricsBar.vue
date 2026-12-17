@@ -7,7 +7,13 @@
           <i class="gap-dot"></i><i class="gap-dot"></i><i class="gap-dot"></i>
         </template>
         <template v-else-if="wordSpans">
-          <span v-for="(w, i) in wordSpans" :key="i" :class="'w-' + w.state">{{ w.text }}</span>
+          <span
+            v-for="(w, i) in wordSpans"
+            :key="i"
+            class="w-word"
+            :class="'is-' + w.state"
+            :style="{ '--fill': (w.progress * 100).toFixed(1) + '%' }"
+          >{{ w.text }}</span>
         </template>
         <template v-else>{{ currentText }}</template>
       </div>
@@ -27,6 +33,8 @@ const emit = defineEmits(['line', 'lines'])
 const props = defineProps({
   songId: { type: String, default: '' },
   time: { type: Number, default: 0 },       // 毫秒
+  // 歌词偏移（毫秒），与 ASS 字幕共用同一个设置：正数=歌词延后
+  offsetMs: { type: Number, default: 0 },
   playing: { type: Boolean, default: false },
   // auto：有逐字用逐字、缺失回退逐行；word/line：强制模式（强制逐字时缺失仍回退逐行）
   lyricMode: { type: String, default: 'auto' },
@@ -37,10 +45,48 @@ const props = defineProps({
 const bridge = window.ktv || {}
 const lines = ref([])      // [{ time: 秒, text }]
 const wordLines = ref([])  // 逐字时间轴：[{ time:毫秒, duration, words:[{t,d,text}] }]
+const alignedLines = ref([]) // 与 lines 一一对应；逐字行是原词数据，制作人员行是 null（静态显示）
 const rawLrc = ref('')     // 原始逐行歌词（模式切换时不用再请求）
 const wordLevel = ref(false) // 平台是否真的提供了逐字时间轴（不是从 LRC 推出来的）
 const status = ref('')
 const loadingFor = ref('')
+
+// 状态时间每 250ms 才推一次；和 MV 的 ASS 一样按帧插值，逐字扫色才不会一格一格跳。
+const smoothTime = ref(Number(props.time) || 0)
+let smoothBase = 0
+let smoothBaseAt = 0
+let smoothRaf = 0
+function stopSmooth() {
+  if (smoothRaf) cancelAnimationFrame(smoothRaf)
+  smoothRaf = 0
+}
+function tickSmooth(now) {
+  if (!props.playing) { stopSmooth(); return }
+  smoothTime.value = smoothBase + (now - smoothBaseAt)
+  smoothRaf = requestAnimationFrame(tickSmooth)
+}
+watch(() => props.time, (t) => {
+  const n = Number(t) || 0
+  const est = smoothTime.value
+  // 小幅回退时保持本地插值，避免已经扫过的字又闪回去
+  smoothBase = (props.playing && est > n && est - n < 600) ? est : n
+  smoothBaseAt = performance.now()
+  if (!props.playing) smoothTime.value = n
+}, { immediate: true })
+watch(() => props.playing, (playing) => {
+  if (playing) {
+    smoothBase = Number(props.time) || 0
+    smoothBaseAt = performance.now()
+    if (!smoothRaf) smoothRaf = requestAnimationFrame(tickSmooth)
+  } else {
+    stopSmooth()
+    smoothTime.value = Number(props.time) || 0
+  }
+}, { immediate: true })
+onBeforeUnmount(stopSmooth)
+
+/** 真正用于匹配歌词的时间：播放时间 + 用户设置的偏移（与 ASS 同一套符号） */
+const lyricTime = computed(() => smoothTime.value + (Number(props.offsetMs) || 0))
 
 /** 解析 LRC。支持一行多个时间标签，也忽略元信息行（[ar:] 之类）。 */
 function parseLrc(text) {
@@ -94,20 +140,27 @@ function rebuild() {
   if (preferWords.value) {
     // 平台逐字时间轴的行首时间比 LRC 更准（网易云 LRC 偶尔早 1 秒左右），
     // 逐行文本也跟着逐字的首字时间走，歌词条和音频分栏才能严格对齐演唱。
-    const fromWords = wordLines.value.map((L) => ({
-      time: (Number(L.time) || 0) / 1000,
-      text: (L.words || []).map((w) => w.text || '').join('').trim(),
-    })).filter((x) => x.text)
-    lines.value = fromWords.length ? fromWords : parsed
+    const fromWords = wordLines.value
+      .map((L) => ({ time: (Number(L.time) || 0) / 1000, text: (L.words || []).map((w) => w.text || '').join('').trim(), row: L }))
+      .filter((x) => x.text)
+    if (fromWords.length) {
+      // 严格以逐字源为准：源里有什么就显示什么，不从 LRC 补任何行
+      lines.value = fromWords.map(({ time, text }) => ({ time, text }))
+      alignedLines.value = fromWords.map((x) => x.row)
+    } else {
+      lines.value = parsed
+      alignedLines.value = []
+    }
   } else {
-    // 逐行模式 / 平台没有逐字：老老实实用 LRC 时间轴，
-    // 合成出来的 words 只留给显式「强制逐字」模式，避免假装是逐字歌词。
+    // 逐行模式 / 平台没有逐字：老老实实用 LRC 时间轴
     lines.value = parsed
+    alignedLines.value = []
   }
 }
 
 async function load(songId) {
   lines.value = []
+  alignedLines.value = []
   rawLrc.value = ''
   wordLines.value = []
   wordLevel.value = false
@@ -133,7 +186,7 @@ async function load(songId) {
 
 /** 当前行：最后一条 time <= 当前播放时间 */
 const currentIndex = computed(() => {
-  const t = props.time / 1000
+  const t = lyricTime.value / 1000
   let idx = -1
   for (let i = 0; i < lines.value.length; i++) {
     if (lines.value[i].time <= t) idx = i
@@ -149,7 +202,7 @@ const currentText = computed(() => (currentIndex.value >= 0 ? lines.value[curren
  */
 const currentWords = computed(() => {
   if (!preferWords.value) return null
-  const t = props.time
+  const t = lyricTime.value
   let best = null
   for (const L of wordLines.value) {
     if (L.time <= t) best = L
@@ -165,10 +218,16 @@ const currentWords = computed(() => {
 const wordSpans = computed(() => {
   const L = currentWords.value
   if (!L) return null
-  const t = props.time
+  const t = lyricTime.value
   return L.words.map((w) => {
-    const end = w.t + (w.d || 0)
-    return { text: w.text, state: t >= end ? 'done' : (t >= w.t ? 'now' : 'todo') }
+    const start = Number(w.t) || 0
+    const dur = Math.max(1, Number(w.d) || 0)
+    const progress = Math.max(0, Math.min(1, (t - start) / dur))
+    return {
+      text: w.text,
+      progress,
+      state: progress >= 1 ? 'done' : progress > 0 ? 'now' : 'todo',
+    }
   })
 })
 const nextText = computed(() => {
@@ -192,7 +251,10 @@ onBeforeUnmount(() => offWordsReady?.())
 // 音频播放时也用它渲染舞台里的歌词叠层
 watch([currentText, nextText], () => emit('line', currentText.value || '', nextText.value || ''), { immediate: true })
 // 音频播放器左右分栏歌词需要完整歌词列表 + 当前行索引
-watch([lines, currentIndex, status], () => emit('lines', lines.value, currentIndex.value, status.value), { immediate: true, deep: true })
+watch([lines, currentIndex, status, preferWords], () => {
+  const alignedWords = preferWords.value ? alignedLines.value : []
+  emit('lines', lines.value, currentIndex.value, status.value, alignedWords, preferWords.value)
+}, { immediate: true, deep: true })
 </script>
 
 <style scoped>
@@ -205,9 +267,16 @@ watch([lines, currentIndex, status], () => emit('lines', lines.value, currentInd
 .lyrics.empty { color: var(--dim); }
 
 .cur {
-  font-size: 22px; font-weight: 600; line-height: 1.3;
-  color: var(--lyric-color, var(--focus));
-  text-shadow: 0 0 18px color-mix(in srgb, var(--lyric-color, var(--focus)) 25%, transparent);
+  /* 和 MV 的 ASS 字幕同款：未唱白、已唱主题色，字内部连续扫色 */
+  --lyric-sung: var(--lyric-color, var(--focus));
+  --lyric-unsung: #ffffff;
+  font-size: 22px; font-weight: 700; line-height: 1.3;
+  color: var(--lyric-sung);
+  text-shadow: none;
+  filter: drop-shadow(1px 1px 0 rgba(0,0,0,.85))
+    drop-shadow(-1px 1px 0 rgba(0,0,0,.85))
+    drop-shadow(1px -1px 0 rgba(0,0,0,.85))
+    drop-shadow(-1px -1px 0 rgba(0,0,0,.85));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
 }
 .cur.dim { color: var(--dim-2); text-shadow: none; }
@@ -225,10 +294,15 @@ watch([lines, currentIndex, status], () => emit('lines', lines.value, currentInd
   50% { opacity: .9; transform: scale(1); }
 }
 
-/* 逐字模式：已唱绿、正在唱亮白、未唱灰 */
-.cur .w-done { color: var(--lyric-color, var(--focus)); }
-.cur .w-now { color: #ffffff; text-shadow: 0 0 16px color-mix(in srgb, var(--lyric-color, var(--focus)) 75%, transparent); }
-.cur .w-todo { color: var(--lyric-next, var(--dim-2)); }
+/* 逐字模式：progress 由 rAF 每帧写入 --fill，和 MV 的 \kf 扫色一致 */
+.cur .w-word {
+  color: transparent;
+  background-image: linear-gradient(90deg,
+    var(--lyric-sung) 0 var(--fill), var(--lyric-unsung) var(--fill) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
 .next {
   font-size: 14px; color: var(--lyric-next, var(--dim));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;

@@ -14,16 +14,20 @@ function t(name, fn) {
 
 console.log('');
 console.log('在线平台注册表与解析');
-t('平台列表固定为五个来源', () => {
+t('平台列表固定为七个来源', () => {
   const ids = registry.listPlatforms().map((x) => x.id).sort();
-  assert.deepStrictEqual(ids, ['kugou', 'kuwo', 'migu', 'netease', 'qq']);
+  assert.deepStrictEqual(ids, ['bilibili', 'kugou', 'kuwo', 'migu', 'netease', 'qishui', 'qq']);
 });
-t('QQ/酷狗/咪咕标记需要登录', () => {
+t('QQ/酷狗/咪咕/汽水必须登录，网易云/B站可选登录', () => {
   const map = Object.fromEntries(registry.listPlatforms().map((x) => [x.id, x]));
   assert.strictEqual(map.qq.needsAuth, true);
   assert.strictEqual(map.kugou.needsAuth, true);
   assert.strictEqual(map.migu.needsAuth, true);
+  assert.strictEqual(map.qishui.needsAuth, true);
   assert.strictEqual(map.netease.needsAuth, false);
+  assert.strictEqual(map.bilibili.needsAuth, false);
+  // B站可选登录：登录后才能拿到 4K / Hi-Res 等高阶档位
+  assert.strictEqual(map.bilibili.auth, true);
 });
 t('QQ 搜索条目解析', () => {
   const s = qq.parseSong({ mid: '0039MnYb0qxYhV', title: '晴天', singer: [{ name: '周杰伦' }], interval: 269, album: { mid: '002iWKlh2DcjFL', name: '叶惠美' }, mv: { vid: 'g0090J2cwr9' } });

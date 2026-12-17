@@ -95,7 +95,7 @@
 ## 5. 目录布局
 
 ```
-ktv-desktop/
+MaiKe-KTV/
 ├── apps/
 │   ├── shell/        Electron 主进程：窗口、IPC、曲库托管、队列与用户状态  ✅
 │   ├── web/          Vue3 前端：大屏点歌界面（+ 后续手机点歌模式）        ✅

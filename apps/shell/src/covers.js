@@ -36,6 +36,28 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 /** 把封面图落到本地：只存 URL 的话，平台防盗链/离线时唱片会变成空白 */
 function imageDirFor(cacheFile) { return path.join(path.dirname(cacheFile), 'img'); }
 
+/** 与缓存媒体文件同名的安全文件名（不含扩展名） */
+function sanitizeCoverStem(text) {
+  return String(text || '')
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 80)
+    .trim();
+}
+
+/** 从 lookup 项推导封面文件名：优先用主进程传的 fileBase（与缓存媒体同名） */
+function coverStemForItem(it) {
+  if (it?.fileBase) return sanitizeCoverStem(it.fileBase);
+  const name = String(it?.name || it?.title || '').trim();
+  const singer = String(it?.singer || it?.artist || '').trim();
+  if (!name) return '';
+  return sanitizeCoverStem(singer ? `${name} - ${singer}` : name);
+}
+
+const COVER_EXTS = ['.jpg', '.jpeg', '.png', '.webp'];
+
 function refererFor(url) {
   if (/music\.126\.net|music\.163\.com/.test(url)) return 'https://music.163.com/';
   if (/y\.qq\.com|gtimg\.com|qpic\.cn/.test(url)) return 'https://y.qq.com/';
@@ -45,7 +67,7 @@ function refererFor(url) {
   return '';
 }
 
-async function saveCoverImage(cacheFile, url) {
+async function saveCoverImage(cacheFile, url, fileBase = '') {
   if (!/^https?:\/\//i.test(url)) return null;
   const res = await fetch(url, {
     headers: { 'User-Agent': UA, ...(refererFor(url) ? { Referer: refererFor(url) } : {}) },
@@ -57,7 +79,13 @@ async function saveCoverImage(cacheFile, url) {
   const ext = /png/i.test(res.headers.get('content-type') || '') ? '.png' : '.jpg';
   const dir = imageDirFor(cacheFile);
   await fsp.mkdir(dir, { recursive: true });
-  const name = crypto.createHash('sha1').update(url).digest('hex') + ext;
+  const stem = sanitizeCoverStem(fileBase) || crypto.createHash('sha1').update(url).digest('hex');
+  // 同一首歌只保留一种扩展名的封面，避免旧图残留
+  for (const e of COVER_EXTS) {
+    if (e === ext) continue;
+    try { await fsp.rm(path.join(dir, stem + e), { force: true }); } catch { /* 忽略 */ }
+  }
+  const name = stem + ext;
   await fsp.writeFile(path.join(dir, name), buf);
   return pathToFileURL(path.join(dir, name)).toString();
 }
@@ -76,6 +104,22 @@ class CoverService {
     this.onReady = null;        // (songId, url) => void
     this._lastRequestAt = 0;
     this._dirty = false;
+    // 纯在线模式：封面只在内存里用远程 URL，不读也不写本地图片和索引
+    this.memoryOnly = false;
+  }
+
+  setMemoryOnly(on) {
+    const was = this.memoryOnly;
+    this.memoryOnly = !!on;
+    if (was === this.memoryOnly) return this;
+    if (this.memoryOnly) {
+      this.map.clear();
+      this.queue.length = 0;
+      this.pending.clear();
+    } else {
+      this.init();
+    }
+    return this;
   }
 
   init() {
@@ -94,28 +138,45 @@ class CoverService {
     return this;
   }
 
-  /** 查一批（同步返回已知的，未知的入队后台解析）。 */
-  lookup(items) {
+  /** 查一批（同步返回已知的，未知的入队后台解析）。urgent=true 插到队首，给正在播的曲目优先落盘。 */
+  lookup(items, urgent = false) {
     const known = {};
+    const add = (job) => {
+      this.pending.add(job.id);
+      if (urgent) this.queue.unshift(job); else this.queue.push(job);
+    };
     for (const it of items || []) {
       const id = String(it?.id || '');
       if (!id) continue;
+      const desiredStem = coverStemForItem(it);
       const hit = this.map.get(id);
       if (hit) {
         hit.at = Date.now();
         if (hit.url) known[id] = hit.url;
+        if (desiredStem && hit.fileBase !== desiredStem) hit.fileBase = desiredStem;
         // 老缓存只有远程 URL：后台下载成本地图，下次就能离线显示
         if (hit.url.startsWith('http') && !hit.localTried && !this.pending.has(id)) {
           hit.localTried = true;
-          this.pending.add(id);
-          this.queue.push({ id, name: it.name || '', singer: it.singer || '', cover: hit.url, upgrade: true });
+          add({ id, name: it.name || '', singer: it.singer || '', cover: hit.url, fileBase: desiredStem, upgrade: true, urgent });
+          continue;
+        }
+        // 旧版封面按 URL 哈希命名：下次用到时自动迁成和缓存媒体同名的文件
+        if (desiredStem && hit.url.startsWith('file://') && !hit.localTried && !this.pending.has(id)) {
+          let curStem = '';
+          try { curStem = path.basename(new URL(hit.url).pathname, path.extname(new URL(hit.url).pathname)); } catch { /* 忽略 */ }
+          if (curStem && curStem !== desiredStem) {
+            hit.localTried = true;
+            const sourceUrl = hit.remote || hit.url;
+            if (/^https?:\/\//i.test(sourceUrl)) {
+              add({ id, name: it.name || '', singer: it.singer || '', cover: sourceUrl, fileBase: desiredStem, upgrade: true, urgent, oldUrl: hit.url });
+            }
+          }
         }
         continue;
       }
       if (this.pending.has(id)) continue;
       if (!it.name && !it.cover) continue;
-      this.pending.add(id);
-      this.queue.push({ id, name: it.name || '', singer: it.singer || '', cover: it.cover || '' });
+      add({ id, name: it.name || '', singer: it.singer || '', cover: it.cover || '', fileBase: desiredStem, urgent });
     }
     this._pump();
     return known;
@@ -127,7 +188,8 @@ class CoverService {
     try {
       while (this.queue.length) {
         const job = this.queue.shift();
-        const wait = MIN_GAP_MS - (Date.now() - this._lastRequestAt);
+        // 正在播的曲目封面不等限速间隔，先落盘再说；列表封面仍按 400ms 限速
+        const wait = job.urgent ? 0 : MIN_GAP_MS - (Date.now() - this._lastRequestAt);
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
         this._lastRequestAt = Date.now();
         let remote = '';
@@ -136,13 +198,14 @@ class CoverService {
           remote = job.cover || (await this.fetchCover(job.name, job.singer)) || '';
         } catch { remote = ''; }
         let url = remote;
-        if (remote) {
-          try { url = (await saveCoverImage(this.cacheFile, remote)) || remote; }
+        if (remote && !this.memoryOnly) {
+          try { url = (await saveCoverImage(this.cacheFile, remote, job.fileBase || '')) || remote; }
           catch { url = remote; }
         }
-        this.map.set(job.id, { url, remote, at: Date.now() });
+        this.map.set(job.id, { url, remote, at: Date.now(), fileBase: job.fileBase || '' });
+        if (job.oldUrl && job.oldUrl !== url) this._cleanupOrphanFile(job.oldUrl);
         this.pending.delete(job.id);
-        this._dirty = true;
+        if (!this.memoryOnly) this._dirty = true;
         try { this.onReady?.(job.id, url); } catch { /* 回调失败不影响缓存 */ }
       }
     } finally {
@@ -151,7 +214,106 @@ class CoverService {
     }
   }
 
+  /** 如果没有任何缓存条目再引用这个本地文件，就把旧封面图删掉 */
+  _cleanupOrphanFile(fileUrl) {
+    if (!String(fileUrl || '').startsWith('file://')) return;
+    let used = false;
+    for (const v of this.map.values()) {
+      if (v.url === fileUrl) { used = true; break; }
+    }
+    if (used) return;
+    try { fs.rmSync(new URL(fileUrl), { force: true }); } catch { /* 忽略 */ }
+  }
+
+  /**
+   * 删除某个缓存媒体文件对应的封面（按同名规则：媒体 `歌名 - 歌手.mp3` → 封面 `歌名 - 歌手.jpg`）。
+   * 传入完整路径或文件名都行。
+   */
+  removeForMedia(filePathOrName) {
+    const base = path.basename(String(filePathOrName || ''));
+    const stem = sanitizeCoverStem(base.replace(/\.[^.]+$/, ''));
+    if (!stem) return 0;
+    const dir = imageDirFor(this.cacheFile);
+    let removed = 0;
+    const targets = new Set();
+    for (const ext of COVER_EXTS) {
+      const fp = path.join(dir, stem + ext);
+      targets.add(pathToFileURL(fp).toString());
+      if (fs.existsSync(fp)) {
+        try { fs.rmSync(fp, { force: true }); removed++; } catch { /* 忽略 */ }
+      }
+    }
+    for (const [id, v] of [...this.map.entries()]) {
+      if (targets.has(v.url) || v.fileBase === stem) {
+        this.map.delete(id);
+        this.pending.delete(id);
+        removed++;
+      }
+    }
+    if (removed) this.save().catch(() => {});
+    return removed;
+  }
+
+  /** 按曲目 id 删除封面条目及其本地文件（在线缓存删除时用） */
+  removeById(songId) {
+    const id = String(songId || '');
+    const v = this.map.get(id);
+    if (!v) return 0;
+    this.map.delete(id);
+    this.pending.delete(id);
+    this._cleanupOrphanFile(v.url);
+    this.save().catch(() => {});
+    return 1;
+  }
+
+  /** 把旧版按哈希命名的本地封面原地改名成与缓存媒体同名（启动迁移用） */
+  migrateToStem(songId, stem) {
+    const id = String(songId || '');
+    const want = sanitizeCoverStem(stem);
+    const v = this.map.get(id);
+    if (!v || !want || !String(v.url || '').startsWith('file://')) return 0;
+    let oldUrl;
+    let ext = '.jpg';
+    try {
+      oldUrl = new URL(v.url);
+      ext = path.extname(oldUrl.pathname) || '.jpg';
+    } catch { return 0; }
+    const curStem = path.basename(oldUrl.pathname, ext);
+    if (curStem === want) { v.fileBase = want; return 0; }
+    const dir = imageDirFor(this.cacheFile);
+    const newPath = path.join(dir, want + ext);
+    try {
+      if (fs.existsSync(newPath)) return 0; // 目标已存在，不覆盖
+      fs.renameSync(oldUrl, newPath);
+    } catch { return 0; }
+    const old = v.url;
+    v.url = pathToFileURL(newPath).toString();
+    v.fileBase = want;
+    v.localTried = true;
+    this._cleanupOrphanFile(old);
+    this._dirty = true;
+    return 1;
+  }
+
+  /** 清空全部封面图片和映射（清空缓存时用） */
+  clearAll() {
+    const dir = imageDirFor(this.cacheFile);
+    let removed = 0;
+    try {
+      for (const n of fs.readdirSync(dir)) {
+        try { fs.rmSync(path.join(dir, n), { force: true }); removed++; } catch { /* 忽略 */ }
+      }
+    } catch { /* 目录不存在 */ }
+    removed += this.map.size;
+    this.map.clear();
+    this.queue.length = 0;
+    this.pending.clear();
+    this.save().catch(() => {});
+    return removed;
+  }
+
   async save() {
+    if (this.memoryOnly) return;
     // 超上限就按访问时间淘汰
     if (this.map.size > MAX_ENTRIES) {
       const sorted = [...this.map.entries()].sort((a, b) => a[1].at - b[1].at);
@@ -188,4 +350,7 @@ async function fetchNeteaseCover(name, singer) {
   return s.startsWith('http://') ? 'https://' + s.slice(7) : s;
 }
 
-module.exports = { CoverService, fetchNeteaseCover, MAX_ENTRIES, MIN_GAP_MS };
+module.exports = {
+  CoverService, fetchNeteaseCover, sanitizeCoverStem, coverStemForItem,
+  MAX_ENTRIES, MIN_GAP_MS,
+};

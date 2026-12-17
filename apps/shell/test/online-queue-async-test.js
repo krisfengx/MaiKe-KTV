@@ -81,7 +81,8 @@ assert.ok(queuePanel.includes('orderRow(h)'), '已唱点歌必须支持在线歌
 const win32 = fs.readFileSync(path.resolve(__dirname, '..', '..', 'player', 'src', 'win32.js'), 'utf8');
 assert.ok(win32.includes('IsWindowVisible'), '视频双击检测必须能判断原生窗口是否可见');
 assert.ok(source.includes("ipcMain.handle('separator:install'"), '主进程必须提供插件一键安装 IPC');
-assert.ok(ass.includes('rightX'), '歌词必须使用左右双行布局');
+// 左右布局后来从固定 rightX 变量改成了 layout[].align/x/y，断言跟着实现走
+assert.ok(ass.includes("align === 'right'"), '歌词必须使用左右双行布局');
 
 console.log('  [PASS] 在线点歌异步链路约束');
 console.log('  [PASS] 双击立即唱与在线进度可视化约束');

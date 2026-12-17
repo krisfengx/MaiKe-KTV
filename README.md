@@ -1,17 +1,17 @@
-# KTV Desktop
+# 麦可KTV（MaiKe-KTV）
 
 Windows 桌面版 KTV 点歌系统，面向客厅、KTV 包间、触屏点歌机和 Windows 迷你主机。项目复用同作者的 `karaoke-companion`，并参考非商业项目 `maidong-ktv` 的实现方案。
 
 > **非商业项目**：本项目仅供个人学习、研究、测试和非商业使用。禁止商业运营、收费使用、售卖、租赁、硬件预装、捆绑分发或提供收费技术支持。详见 [LICENSE](LICENSE)。
 
-![KTV Desktop 播放页](docs/screenshots/player.png)
+![麦可KTV 播放页](docs/screenshots/player.png)
 
-![KTV Desktop 设置页](docs/screenshots/settings.png)
+![麦可KTV 设置页](docs/screenshots/settings.png)
 
 ## 主要功能
 
 - 麦动曲库与在线源两套模式，可独立搜索、浏览和播放。
-- 在线源支持网易云、QQ音乐、酷狗、咪咕，支持扫码登录和 Cookie 导入。
+- 在线源支持网易云、QQ音乐、酷狗、酷我、咪咕、汽水、Bilibili 七个平台，支持扫码登录和 Cookie 导入。
 - 支持在线 MV、音频播放、原唱/伴唱切换、变调、全屏和鼠标/键盘控制。
 - 支持歌词搜索、逐字歌词、画面内歌词开关和滚动效果。
 - 支持已点、已唱、收藏、歌单、历史去重和本地缓存。
@@ -22,8 +22,8 @@ Windows 桌面版 KTV 点歌系统，面向客厅、KTV 包间、触屏点歌机
 ## 下载
 
 - [GitHub Releases](https://github.com/weisun23/ktv-desktop/releases)
-- 安装版：`KTV.Setup.*.exe`
-- 免安装版：`KTV.*.exe`
+- 安装版：`MaiKeKTV.Setup.*.exe`
+- 免安装版：`MaiKeKTV.*.exe`
 
 ## 数据与隐私
 
@@ -467,7 +467,7 @@ maidong 的 `APP_ID` / `APP_KEY` / `SDK_KEY` 属于**第三方 KTV 服务**—�
 ## 目录结构
 
 ```
-ktv-desktop/
+MaiKe-KTV/
 ├── apps/
 │   ├── shell/        Electron 主进程：窗口、IPC、视频区摆放、曲库托管
 │   ├── web/          Vue 3 前端：曲库浏览 + 播放控制

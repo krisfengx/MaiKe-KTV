@@ -2,7 +2,7 @@
 
 const {
   cleanKeyword, unescapeHtml, httpsUrl, normalizeSong, okSongs, fail, authError,
-  noPlayable, notSupported, errorReason, fetchJson,
+  noPlayable, notSupported, errorReason, fetchJson, shareTitle,
 } = require('./common');
 
 const SEARCH_API = 'http://mobilecdn.kugou.com/api/v3/search/song';
@@ -120,7 +120,12 @@ async function resolveMv(mvId, opts = {}, ctx = {}) {
     if (typeof data === 'string') {
       url = data;
     } else if (data && typeof data === 'object') {
-      const order = [['hd', '720'], ['sd', '480'], ['sq', '1080'], ['rq', '360']];
+      const entries = [['hd', '720', 720], ['sd', '480', 480], ['sq', '1080', 1080], ['rq', '360', 360]];
+      const want = Number(opts.quality) || 0;
+      // 默认顺序 hd→sd→sq→rq；指定了 MV 清晰度时选最接近的一档
+      const order = want
+        ? entries.slice().sort((a, b) => Math.abs(a[2] - want) - Math.abs(b[2] - want))
+        : entries;
       for (const [key, q] of order) {
         const v = data[key];
         if (!v) continue;
@@ -138,4 +143,22 @@ async function resolveMv(mvId, opts = {}, ctx = {}) {
   }
 }
 
-module.exports = { id: 'kugou', label: '酷狗', needsAuth: true, auth: true, mv: true, search, hot, resolveAudio, resolveMv, parseSong };
+/** 酷狗分享链接/口令 → 一条可点播结果 */
+async function parseLink(link, opts = {}, ctx = {}) {
+  const text = String(link || '');
+  let kw = shareTitle(text);
+  const hash = /hash=([a-fA-F0-9]{32})/.exec(text)?.[1];
+  if (hash && !kw) {
+    try {
+      const u = `https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=&duration=&hash=${hash}`;
+      const j = await fetchJson(u, { headers: { Referer: REFERER, ...cookieHeaders(ctx) }, fetch: opts.fetch });
+      const c = j?.candidates?.[0];
+      if (c?.song) kw = `${c.song} ${c.singer || ''}`.trim();
+    } catch { /* 文案兜底 */ }
+  }
+  if (!kw) return fail('无法从链接里识别酷狗歌曲');
+  const r = await search(kw, { page: 1, pageSize: 5, ...(opts || {}) }, ctx);
+  return r.ok && r.songs?.length ? { ok: true, song: r.songs[0] } : fail('没有找到链接对应的酷狗歌曲');
+}
+
+module.exports = { id: 'kugou', label: '酷狗', needsAuth: true, auth: true, mv: true, search, hot, parseLink, resolveAudio, resolveMv, parseSong };

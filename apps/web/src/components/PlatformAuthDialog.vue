@@ -32,6 +32,23 @@
               </span>
             </div>
             <p class="hint">登录后可以搜索并播放该平台曲目；未登录仍可浏览热门榜和搜索结果。</p>
+            <p v-if="selected === 'kuwo' && status.kuwo?.loggedIn" class="vip-line">
+              酷我会员：{{ vipText }}
+              <button class="vip-refresh" :disabled="busy" @click="refreshVip">刷新</button>
+            </p>
+
+            <div v-if="selected === 'bilibili'" class="bili-settings">
+              <label class="cookie-label">默认清晰度（B站）</label>
+              <div class="seg bili-seg">
+                <button v-for="q in biliQualityOptions" :key="q.value" :class="{ on: biliQuality === q.value }"
+                  :title="q.title" @click="setBiliQuality(q.value)">{{ q.label }}</button>
+              </div>
+              <label class="check-line">
+                <input type="checkbox" :checked="biliHires" @change="setBiliHires($event.target.checked)" />
+                Hi-Res 音质（需大会员）
+              </label>
+              <p class="hint small">自动=请求 B站最高档并按账号权限回落；未登录或非大会员时会降到可用档位。</p>
+            </div>
 
             <div class="actions">
               <button class="primary" :disabled="busy" @click="openLogin">扫码登录</button>
@@ -49,7 +66,7 @@
                 <button :disabled="busy" @click="exportAccounts('')">导出全部账号</button>
                 <button :disabled="busy" @click="importAccountsFile">导入账号文件</button>
               </div>
-              <p class="hint small">导出为 JSON 文件（包含明文 Cookie，请妥善保管、不要分享）；导入后会按平台自动加密保存到本机。</p>
+              <p class="hint small" title="导出为 JSON 文件（包含明文 Cookie，请妥善保管、不要分享）；导入后会按平台自动加密保存到本机。">导出为 JSON 文件（包含明文 Cookie，请妥善保管、不要分享）；导入后会按平台自动加密保存到本机。</p>
             </div>
 
             <p v-if="message" class="message" :class="{ error: messageError }">{{ message }}</p>
@@ -78,17 +95,61 @@ const cookieText = ref('')
 const busy = ref(false)
 const message = ref('')
 const messageError = ref(false)
+const kuwoVip = ref(null)
+const biliQuality = ref('1080')
+const biliHires = ref(true)
+const biliQualityOptions = [
+  { value: 'auto', label: '自动', title: '向 B站请求最高档，按账号权限自动回落' },
+  { value: '2160', label: '4K', title: 'qn=120，需大会员' },
+  { value: '1080h', label: '1080P+', title: 'qn=127，高码率，需大会员' },
+  { value: '1080', label: '1080P', title: 'qn=116，需登录' },
+  { value: '720', label: '720P', title: 'qn=64' },
+  { value: '480', label: '480P', title: 'qn=32' },
+]
+const vipText = computed(() => {
+  const v = kuwoVip.value
+  if (!v) return '未确认'
+  if (v.vip === true) return '已开通（会员曲可播完整版）'
+  if (v.loggedIn === false) return '未登录'
+  if (v.ok === false) return `未确认（${v.error || '接口不可用'}）· 不影响已登录，会员曲播放时再核对`
+  return '未开通（会员曲只能试听，播放前会提示）'
+})
 let timer = null
 
+async function refreshVip() {
+  try { kuwoVip.value = await bridge.kuwo?.vipStatus?.() || null } catch { kuwoVip.value = null }
+}
+
 const current = computed(() => platforms.value.find((p) => p.id === selected.value) || { id: selected.value, label: selected.value })
+
+async function loadBiliSettings() {
+  try {
+    const s = await bridge.settings?.get?.()
+    if (!s) return
+    biliQuality.value = s.biliQuality || '1080'
+    biliHires.value = s.biliHires !== false
+  } catch { /* 忽略 */ }
+}
+async function setBiliQuality(value) {
+  biliQuality.value = value
+  try { await bridge.settings?.update?.({ biliQuality: value }) } catch { /* 忽略 */ }
+  emit('changed')
+}
+async function setBiliHires(value) {
+  biliHires.value = value
+  try { await bridge.settings?.update?.({ biliHires: value }) } catch { /* 忽略 */ }
+  emit('changed')
+}
 
 async function refresh() {
   if (!bridge.online?.sources || !bridge.auth?.status) return
   try {
     platforms.value = (await bridge.online.sources()).filter((p) => p.needsAuth || p.auth)
     status.value = await bridge.auth.status()
+    await loadBiliSettings()
     const ids = platforms.value.map((p) => p.id)
     if (!ids.includes(selected.value)) selected.value = ids.includes(props.initialPlatform) ? props.initialPlatform : (ids[0] || 'qq')
+    if (selected.value === 'kuwo' && status.value.kuwo?.loggedIn) await refreshVip()
   } catch { /* 忽略 */ }
 }
 
@@ -226,8 +287,16 @@ textarea:focus { border-color: var(--focus); }
 .transfer { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .transfer-title { margin-bottom: 8px; color: var(--text-2); font-size: 12px; }
 .transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.hint.small { margin: 8px 0 0; font-size: 11px; }
+.hint.small { margin: 8px 0 0; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .message { margin: 12px 0 0; font-size: 12px; color: #35c46a; }
 .message.error { color: #ff7b72; }
+.vip-line { margin: -6px 0 14px; font-size: 12px; color: #ffd166; }
+.vip-refresh { margin-left: 6px; padding: 2px 8px; font-size: 11px; }
+.bili-settings { margin: -6px 0 14px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--panel-2) 60%, transparent); }
+.bili-seg { display: flex; flex-wrap: wrap; gap: 5px; }
+.bili-seg button { padding: 6px 9px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--btn); color: var(--text); }
+.bili-seg button.on { border-color: var(--focus); background: var(--focus-fill); color: var(--on-focus); }
+.check-line { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 12px; color: var(--text-2); }
+.check-line input { accent-color: var(--focus); }
 @media (max-width: 680px) { .body { grid-template-columns: 1fr; } .platforms { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); } .platforms button { min-width: 150px; } }
 </style>

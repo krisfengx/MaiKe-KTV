@@ -93,6 +93,11 @@ contextBridge.exposeInMainWorld('ktv', {
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     update: (patch) => ipcRenderer.invoke('settings:update', patch),
+    onChanged: (cb) => {
+      const handler = () => cb();
+      ipcRenderer.on('settings:changed', handler);
+      return () => ipcRenderer.removeListener('settings:changed', handler);
+    },
   },
   catalogUpdate: {
     check: () => ipcRenderer.invoke('catalog:checkUpdate'),
@@ -100,6 +105,7 @@ contextBridge.exposeInMainWorld('ktv', {
   },
   app: {
     paths: () => ipcRenderer.invoke('app:paths'),
+    openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   },
   lan: {
     info: () => ipcRenderer.invoke('lan:info'),
@@ -109,7 +115,11 @@ contextBridge.exposeInMainWorld('ktv', {
     sources: () => ipcRenderer.invoke('online:sources'),
     hot: (opts) => ipcRenderer.invoke('online:hot', opts),
     search: (opts) => ipcRenderer.invoke('online:search', opts),
+    parseLink: (opts) => ipcRenderer.invoke('online:parseLink', opts),
     play: (item) => ipcRenderer.invoke('online:play', item),
+  },
+  kuwo: {
+    vipStatus: () => ipcRenderer.invoke('kuwo:vipStatus'),
   },
   auth: {
     status: () => ipcRenderer.invoke('auth:status'),
@@ -121,6 +131,7 @@ contextBridge.exposeInMainWorld('ktv', {
   },
   lyrics: {
     get: (songId) => ipcRenderer.invoke('lyrics:get', songId),
+    importFile: (songId) => ipcRenderer.invoke('lyrics:import', songId),
     setVideoText: (text) => ipcRenderer.invoke('lyrics:setVideoText', text),
     onWordsReady: (cb) => {
       const handler = (_e, songId) => cb(songId);
@@ -134,6 +145,7 @@ contextBridge.exposeInMainWorld('ktv', {
     openDir: () => ipcRenderer.invoke('cache:openDir'),
     clear: () => ipcRenderer.invoke('cache:clear'),
     listFiles: () => ipcRenderer.invoke('cache:listFiles'),
+    stats: () => ipcRenderer.invoke('cache:stats'),
     removeFile: (filename) => ipcRenderer.invoke('cache:removeFile', filename),
     removeOnline: (songId) => ipcRenderer.invoke('cache:removeOnline', songId),
   },

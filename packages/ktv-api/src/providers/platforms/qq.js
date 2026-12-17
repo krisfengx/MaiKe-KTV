@@ -2,12 +2,13 @@
 
 const {
   cleanKeyword, normalizeSong, okSongs, fail, authError, noPlayable, notSupported,
-  errorReason, postJson,
+  errorReason, postJson, shareTitle,
 } = require('./common');
 
 const API_HOST = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
 const REFERER = 'https://y.qq.com';
 const COVER = 'https://y.gtimg.cn/music/photo_new/T002R300x300M000%s.jpg';
+const onlineSearch = require('../online-search');
 
 function cookieHeaders(ctx = {}) {
   return ctx.cookie ? { Cookie: ctx.cookie } : {};
@@ -115,6 +116,28 @@ async function resolveAudio(id, opts = {}, ctx = {}) {
       }
     }
     if (!picked) {
+      // VIP/版权曲：QQ 不给 vkey 时不直接判死，按同曲名+歌手找可播版本（可能是试听，照常播）。
+      // 歌词仍明确走 QQ 官方 mid，封面用 QQ 搜索结果，保证与用户看到的曲目一致。
+      // 用户禁用跨平台兜底时跳过，直接如实报 VIP/版权错误。
+      const title = ctx?.disableFallback ? '' : String(opts.title || '').trim();
+      if (title) {
+        try {
+          const kw = await onlineSearch.searchKuwo(`${title} ${opts.artist || ''}`.trim(),
+            { page: 1, pageSize: 10 }, {});
+              const hit = (kw.songs || []).find((s) => onlineSearch.sameSongTitle(s.title, title)
+                && (!opts.artist || String(s.artist || '').includes(String(opts.artist).slice(0, 2))));
+          if (hit) {
+            const alt = await onlineSearch.resolveKuwoAudioUrl(hit.id, { duration: hit.duration, title: hit.title || opts.title || '', artist: hit.artist || opts.artist || '', cookie: ctx.kuwoCookie || '' }, ctx);
+            if (alt.ok) {
+              return {
+                ...alt, source: 'qq-kuwo', fallbackPlatform: 'kuwo', kuwoId: hit.id,
+                lyricPlatform: 'qq', lyricId: mid,
+                warning: 'QQ音乐这首需要 VIP，已自动用同曲目的可播版本播放（可能是试听）；歌词与封面仍按 QQ 官方曲目加载。',
+              };
+            }
+          }
+        } catch { /* 回退失败保留原错误 */ }
+      }
       if (!ctx.cookie) return authError('QQ音乐需要登录后才能播放');
       // 不要把 QQ 返回的 CDN 调试串（如 117.32.216.110;fnameHitCache_200）直接抛给用户
       const codes = infos.map((x) => x && x.result).filter((x) => typeof x === 'number');
@@ -147,4 +170,35 @@ async function resolveMv(mvId, opts = {}, ctx = {}) {
   }
 }
 
-module.exports = { id: 'qq', label: 'QQ音乐', needsAuth: true, auth: true, mv: true, search, hot, resolveAudio, resolveMv, parseSong };
+/** QQ 分享链接/口令 → 一条可点播结果 */
+async function parseLink(link, opts = {}, ctx = {}) {
+  const text = String(link || '');
+  const mid = /songDetail\/([A-Za-z0-9]+)/.exec(text)?.[1]
+    || /[?&]songmid=([A-Za-z0-9]+)/.exec(text)?.[1]
+    || /\/([0-9A-Za-z]{14})(?:\?|$)/.exec(text)?.[1] || '';
+  if (mid) {
+    try {
+      const data = { comm: { ct: 24, cv: 0 }, songInfo: {
+        module: 'music.pf_song_detail_svr', method: 'get_song_detail_yqq',
+        param: { song_type: 0, song_mid: mid, song_id: 0 },
+      } };
+      const json = await postJson(API_HOST, data, { headers: { Referer: REFERER, ...cookieHeaders(ctx) }, fetch: opts.fetch });
+      const t = json?.songInfo?.data?.track_info;
+      if (t?.title) {
+        return { ok: true, song: {
+          platform: 'qq', id: mid, title: t.title,
+          artist: (t.singer || []).map((x) => x.name).filter(Boolean).join('/') || '未知',
+          duration: Number(t.interval) || 0,
+          cover: t.album?.mid ? (`https://y.gtimg.cn/music/photo_new/T002R300x300M000${t.album.mid}.jpg`) : '',
+          hasMv: !!t.mv?.vid, mvId: t.mv?.vid ? String(t.mv.vid) : null,
+        } };
+      }
+    } catch { /* 分享文案兜底 */ }
+  }
+  const kw = shareTitle(text);
+  if (!kw) return fail('无法从链接里识别 QQ音乐歌曲');
+  const r = await search(kw, { page: 1, pageSize: 5, ...(opts || {}) }, ctx);
+  return r.ok && r.songs?.length ? { ok: true, song: r.songs[0] } : fail('没有找到链接对应的 QQ音乐歌曲');
+}
+
+module.exports = { id: 'qq', label: 'QQ音乐', needsAuth: true, auth: true, mv: true, search, hot, parseLink, resolveAudio, resolveMv, parseSong };

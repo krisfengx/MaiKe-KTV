@@ -34,6 +34,7 @@
         @add-online-to-playlist="$emit('addOnlineToPlaylist', $event)"
         @play-local="$emit('playLocal', $event)"
         @open-auth="$emit('openAuth', $event)"
+        @toast="(text, kind, ms) => $emit('toast', text, kind, ms)"
       />
       <QueuePanel
         v-if="section !== 'library'"
@@ -51,6 +52,7 @@
         @favorite="$emit('favorite', $event)"
         @add-to-playlist="$emit('addToPlaylist', $event)"
         @changed="$emit('changed')"
+        @modal="$emit('modal', $event)"
       />
     </div>
   </div>
@@ -74,7 +76,7 @@ const props = defineProps({
 defineEmits([
   'order', 'orderNext', 'orderById', 'orderNextById',
   'playNow', 'top', 'remove', 'next', 'favorite', 'addToPlaylist', 'playLocal', 'changed', 'openAuth',
-  'setSourceMode',
+  'setSourceMode', 'modal', 'toast',
 ])
 
 const section = ref('library')

@@ -71,7 +71,7 @@
             enterkeyhint="search"
             autocomplete="off"
             spellcheck="false"
-            :placeholder="onlineOnlyMv ? '搜 MV 名 / 歌手…' : '搜歌名 / 歌手…'"
+            :placeholder="isBilibili ? '搜 B站视频 / UP主…' : (onlineOnlyMv ? '搜 MV 名 / 歌手…' : '搜歌名 / 歌手…')"
             @keydown.stop
             @keydown.enter="loadOnline(1)"
           />
@@ -90,6 +90,26 @@
           <button v-if="currentPlatformCanAuth" class="mini account-btn" :class="{ warn: currentPlatformRequiresLogin, auth: !currentPlatformLoggedIn }" @click="$emit('openAuth', onlinePlatform)">
             {{ currentAccountLabel }}
           </button>
+        </div>
+        <!-- 分享链接解析独占一行：各平台都支持，输入框长，和搜索/筛选挤一起会被压扁 -->
+        <div class="share-link-row">
+          <span class="share-row-label">{{ platformLabel(onlinePlatform) }}链接</span>
+          <div class="share-input-wrap">
+            <Icon name="search" :size="15" />
+            <input
+              v-model="shareLink"
+              class="search share-link"
+              type="text"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="`粘贴 ${platformLabel(onlinePlatform)} 分享链接或歌名…`"
+              title="粘贴分享链接（或带歌名的分享文案）后点解析，可直接点播"
+              @keydown.stop
+              @keydown.enter="parseShareLink"
+            />
+          </div>
+          <button class="share-parse" :disabled="loading || !shareLink.trim()" @click="parseShareLink">解析并点播</button>
         </div>
         <div class="spacer"></div>
         <span class="count">已显示 {{ onlineSongs.length }}</span>
@@ -243,6 +263,8 @@
               <span class="singer">{{ s.artist || '—' }}</span>
               <template v-if="s.duration"><i>·</i><span>{{ fmtTime(s.duration) }}</span></template>
               <i>·</i><span>{{ platformLabel(s.platform) }}</span>
+              <template v-if="s.requiresVip"><i>·</i><span class="vip-tag"
+                :title="authStatus.kuwo?.loggedIn ? '酷我会员歌曲，播放前会核对账号权限' : '酷我会员歌曲，需登录有会员的酷我账号'">会员</span></template>
               <template v-if="needsLogin(s.platform)"><i>·</i><span class="auth-tag">需登录</span></template>
               <template v-if="s.hasMv"><i>·</i><span class="mv-tag">MV</span></template>
             </span>
@@ -401,7 +423,7 @@ function showMenu(event, song) {
     },
   })
 }
-const emit = defineEmits(['order', 'orderNext', 'playNow', 'favorite', 'playLocal', 'addToPlaylist', 'addOnlineToPlaylist', 'openAuth'])
+const emit = defineEmits(['order', 'orderNext', 'playNow', 'favorite', 'playLocal', 'addToPlaylist', 'addOnlineToPlaylist', 'openAuth', 'toast'])
 
 /**
  * 页签按**数据源模式**给，两个模式互不相交：
@@ -448,7 +470,8 @@ let offCoverReady = null
 const onlineSongs = ref([])
 const onlineOnlyMv = ref(false)
 const onlinePlatforms = ref([])
-const onlinePlatform = ref('netease')
+const onlinePlatform = ref('qq')   // 在线源默认选中 QQ 音乐
+const shareLink = ref('')
 const authStatus = ref({})
 const catalogReady = ref(false)
 const catalogInfo = ref('')
@@ -495,6 +518,7 @@ const providerText = computed(() => canStream.value
   : '未配置取流服务')
 
 const currentOnlinePlatform = computed(() => onlinePlatforms.value.find((p) => p.id === onlinePlatform.value) || null)
+const isBilibili = computed(() => onlinePlatform.value === 'bilibili')
 const currentPlatformLoggedIn = computed(() => !!authStatus.value[onlinePlatform.value]?.loggedIn)
 const currentPlatformCanAuth = computed(() => !!(currentOnlinePlatform.value?.needsAuth || currentOnlinePlatform.value?.auth))
 const currentPlatformRequiresLogin = computed(() => !!currentOnlinePlatform.value?.needsAuth && !currentPlatformLoggedIn.value)
@@ -517,7 +541,7 @@ function platformOptionLabel(p) {
 function platformLabel(id) {
   const p = onlinePlatforms.value.find((x) => x.id === id)
   if (p) return p.label
-  return id === 'netease' ? '网易云' : id === 'kuwo' ? '酷我' : id === 'qq' ? 'QQ音乐' : id === 'kugou' ? '酷狗' : id === 'migu' ? '咪咕' : id
+  return id === 'netease' ? '网易云' : id === 'kuwo' ? '酷我' : id === 'qq' ? 'QQ音乐' : id === 'kugou' ? '酷狗' : id === 'migu' ? '咪咕' : id === 'qishui' ? '汽水' : id
 }
 
 function needsLogin(platform) {
@@ -698,6 +722,35 @@ function onOnlinePlatformChange() {
   loadOnline(1)
 }
 
+/** 各平台通用：粘贴分享链接/文案 → 解析成一条可点播的结果 */
+async function parseShareLink() {
+  const link = shareLink.value.trim()
+  const platform = onlinePlatform.value
+  if (!link) { notice.value = `请先粘贴 ${platformLabel(platform)} 分享链接或歌名`; return }
+  loading.value = true; notice.value = ''
+  try {
+    const r = await bridge.online.parseLink({ platform, link })
+    if (!r?.ok) { notice.value = r?.error || '链接解析失败'; return }
+    const s = r.song || {}
+    if (!s.id) { notice.value = '链接解析失败：没有拿到歌曲编号'; return }
+    const item = {
+      platform: s.platform || platform, id: s.id, mvId: s.mvId || '',
+      title: s.title, artist: s.artist, duration: s.duration,
+      cover: s.cover, hasMv: !!s.hasMv,
+      originPlatform: s.originPlatform || '', originId: s.originId || '',
+      lyricUrl: s.lyricUrl || '', requiresVip: s.requiresVip === true,
+      forceMv: s.platform === 'bilibili',
+    }
+    onlineSongs.value = [item]
+    query.value = s.title || ''
+    page.value = 1; hasMore.value = false
+    scrollListTop()
+    notice.value = `已解析《${s.title || s.id}》，单击结果即可播放`
+  } catch (e) {
+    notice.value = e.message
+  } finally { loading.value = false }
+}
+
 async function loadOnline(pageNo = 1) {
   page.value = pageNo
   loading.value = true; notice.value = ''
@@ -712,7 +765,9 @@ async function loadOnline(pageNo = 1) {
     scrollListTop()
     if (!r.songs.length) {
       notice.value = pageNo > 1 ? '没有更多了'
-        : (isHot ? '这个平台暂时没有热门内容' : (onlineOnlyMv.value ? `没找到带 MV 的「${query.value}」` : `在线也没找到「${query.value}」`))
+        : (isHot
+          ? (onlineOnlyMv.value ? '该平台热榜暂无 MV，切到「搜歌」看看' : '这个平台暂时没有热门内容')
+          : (onlineOnlyMv.value ? `没找到带 MV 的「${query.value}」` : `在线也没找到「${query.value}」`))
     }
   } catch (e) { notice.value = e.message } finally { loading.value = false }
 }
@@ -744,6 +799,26 @@ function playSaved(it) {
   })
 }
 
+/**
+ * 按当前搜索模式决定播音频还是 MV：
+ * 「搜歌」模式只播音频（即使这首歌有 MV），「搜 MV」模式才带 mvId 播 MV。
+ * 解析 B站视频链接得到的结果带 forceMv，始终按视频播。
+ */
+function playbackItem(item, forceMv = false) {
+  const plain = JSON.parse(JSON.stringify(item || {}))
+  const wantMv = forceMv || plain.forceMv === true || (onlineOnlyMv.value && !!(plain.mvId || plain.id))
+  if (wantMv) {
+    plain.mvId = plain.mvId || plain.id
+    plain.hasMv = true
+    plain.playMode = 'mv'
+  } else {
+    plain.mvId = ''
+    plain.hasMv = false
+    plain.playMode = 'audio'
+  }
+  return plain
+}
+
 /** 切换「搜歌 / 搜 MV」，已输入关键词时立刻重搜。 */
 function setOnlineMode(onlyMv) {
   onlineOnlyMv.value = onlyMv
@@ -768,7 +843,7 @@ function showOnlineMenu(event, song) {
       if (action === 'playNow') playOnlineNow(song)
       else if (action === 'order') orderOnline(song)
       else if (action === 'auth') emit('openAuth', song.platform)
-      else if (action === 'play') playOnline(song)
+      else if (action === 'play') playOnline(playbackItem(song, !!song.hasMv))
       // 在线歌没有曲库 id，交给上层走 addOnline 流程（会先存元数据再入歌单）
       else if (action === 'playlist') emit('addOnlineToPlaylist', JSON.parse(JSON.stringify(song)))
       else if (action === 'copyName') navigator.clipboard?.writeText(`${song.title} - ${song.artist || ''}`)
@@ -787,24 +862,26 @@ function onlineFailure(r) {
 /** 在线点歌：加入已点队列，空闲时才立即开始。 */
 async function orderOnline(item) {
   loading.value = true; notice.value = ''
+  const label = item?.name || item?.title || '歌曲'
   try {
-    const r = await bridge.queue.orderOnline(JSON.parse(JSON.stringify(item)), {})
-    if (r.duplicate) notice.value = r.message || '已经在已点列表里了'
-    else if (!r.ok) notice.value = onlineFailure(r) || '点歌失败'
-    else if (r.preparing) notice.value = '已加入已点，正在准备播放…'
-    else notice.value = r.startedImmediately ? '已加入已点并开始播放' : '已加入已点'
-  } catch (e) { notice.value = e.message } finally { loading.value = false }
+    const r = await bridge.queue.orderOnline(playbackItem(item), {})
+    if (r.duplicate) emit('toast', r.message || `《${label}》已经在已点列表里了`, 'warn')
+    else if (!r.ok) emit('toast', onlineFailure(r) || '点歌失败', 'warn')
+    else if (r.preparing) emit('toast', r.kind === 'mv' ? '已加入已点，正在准备播放 MV…' : '已加入已点，正在准备播放…', 'ok', 2600)
+    else emit('toast', r.startedImmediately ? '已加入已点并开始播放' : `已点：${label}`, 'ok', 2000)
+  } catch (e) { emit('toast', '点歌失败：' + e.message, 'warn') } finally { loading.value = false }
 }
 
 /** 在线立即唱：加入已点并马上切过去。 */
 async function playOnlineNow(item) {
   loading.value = true; notice.value = ''
+  const label = item?.name || item?.title || '歌曲'
   try {
-    const r = await bridge.queue.orderOnline(JSON.parse(JSON.stringify(item)), { playNow: true })
-    if (!r.ok) notice.value = onlineFailure(r) || '立即唱失败'
-    else if (r.preparing) notice.value = '已加入已点，正在准备播放…'
-    else notice.value = r.kind === 'mv' ? '正在播放 MV' : '正在播放'
-  } catch (e) { notice.value = e.message } finally { loading.value = false }
+    const r = await bridge.queue.orderOnline(playbackItem(item), { playNow: true })
+    if (!r.ok) emit('toast', onlineFailure(r) || '立即唱失败', 'warn')
+    else if (r.preparing) emit('toast', r.kind === 'mv' ? '已加入已点，正在准备播放 MV…' : '已加入已点，正在准备播放…', 'ok', 2600)
+    else emit('toast', r.kind === 'mv' ? '正在播放 MV' : `正在播放：${label}`, 'ok', 2000)
+  } catch (e) { emit('toast', '立即唱失败：' + e.message, 'warn') } finally { loading.value = false }
 }
 
 /** 在线点播：有 MV 就播 MV（网易云 mp4 直链），否则播酷我音频。 */
@@ -961,8 +1038,8 @@ watch(() => props.sourceMode, (m) => {
     // 用户切完数据源会看到一片「没有结果」。
     switchTab(m === 'online' ? 'online' : 'hot')
   }
-  // 在线模式默认搜 MV —— 用户切到在线源就是冲着"不卡的 MV"来的
-  onlineOnlyMv.value = m === 'online'
+  // 在线模式默认搜歌（不是搜 MV）—— 进来先按歌名找，想要 MV 再手动切
+  onlineOnlyMv.value = false
 })
 
 /**
@@ -1091,7 +1168,7 @@ const coversEnabled = ref(true)
 
 /** 把一个列表项转成封面服务要的形状 */
 function coverItem(x) {
-  return { id: x.id, name: x.title || x.name, singer: x.artist || x.singer }
+  return { id: x.id, name: x.title || x.name, singer: x.artist || x.singer, filename: x.filename || '' }
 }
 
 /**
@@ -1237,6 +1314,7 @@ defineExpose({ refreshLocalFiles, isPlayable, refreshAuth: refreshOnlineSources 
 .account-btn.warn { border-color: #d89b35; color: #f0b84b; }
 .online-hot-head { display: flex; align-items: center; gap: 6px; padding: 8px 12px 4px; color: var(--focus); font-size: 12px; font-weight: 600; }
 .auth-tag { color: #f0b84b; }
+.vip-tag { color: #ffd166; font-weight: 600; }
 .mini-seg {
   display: inline-flex; border: 1px solid var(--line); border-radius: 9px;
   overflow: hidden; flex: none; padding: 2px; background: var(--panel-2);
@@ -1561,4 +1639,31 @@ defineExpose({ refreshLocalFiles, isPlayable, refreshAuth: refreshOnlineSources 
 .first-run .fr-desc { font-size: 12px; color: var(--dim); line-height: 1.8; max-width: 360px; }
 .first-run button.primary { background: var(--focus-fill); border-color: var(--focus-border); padding: 10px 20px; font-size: 14px; }
 .first-run .fr-progress { font-size: 12px; color: var(--focus); }
+
+/* B站渠道专属样式：粉色标识 + 链接解析条 */
+.share-link-row { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; order: 9; margin: 2px 0 4px; }
+.share-row-label {
+  flex: none; font-size: 12px; color: var(--text-2); white-space: nowrap;
+  padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2);
+}
+.share-input-wrap {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px;
+  background: var(--panel-2); color: var(--dim);
+  border: 1px solid var(--line); border-radius: 9px; padding: 0 10px;
+  transition: border-color .12s, box-shadow .12s, background .12s;
+}
+.share-input-wrap:hover { border-color: var(--btn-border-hover); }
+.share-input-wrap:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 22%, transparent);
+}
+.share-link { flex: 1; min-width: 0; width: 100%; background: transparent; color: var(--text); border: 0; padding: 8px 0; font: inherit; outline: none; }
+.share-parse {
+  padding: 8px 12px; font-size: 12px; white-space: nowrap; border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--focus) 48%, var(--line));
+  color: var(--focus); background: color-mix(in srgb, var(--focus) 12%, transparent);
+  transition: background .12s, border-color .12s, color .12s;
+}
+.share-parse:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 22%, transparent); color: var(--text); }
+.share-parse:disabled { opacity: .45; }
 </style>

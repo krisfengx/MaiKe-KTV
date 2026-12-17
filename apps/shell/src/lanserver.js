@@ -131,7 +131,7 @@ class LanServer {
         return this._send(res, 200, 'text/html; charset=utf-8', readPage());
       }
       if (req.method === 'GET' && p === '/api/info') {
-        return this._json(res, { ok: true, name: 'KTV 点歌系统', port: this.actualPort });
+        return this._json(res, { ok: true, name: '麦可KTV', port: this.actualPort });
       }
       if (req.method === 'GET' && p === '/api/status') {
         return this._json(res, { ok: true, ...(await this.opts.status()) });

@@ -215,6 +215,26 @@ async function main() {
     fs.rmSync(dir2, { recursive: true, force: true });
   }
 
+  // 缓存文件列表给出码率：MP3 读帧头，M4A/MP4 从 mvhd 反算平均码率
+  {
+    const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktv-bitrate-'));
+    const mp3 = Buffer.alloc(4096);
+    mp3[0] = 0xff; mp3[1] = 0xfb; mp3[2] = 0x90; mp3[3] = 0x00; // MPEG1 L3 / 128kbps
+    fs.writeFileSync(path.join(probeDir, 't.mp3'), mp3);
+    const mp4 = Buffer.alloc(1000000); // 1MB / 10 秒 = 800kbps
+    mp4.write('mvhd', 4, 'ascii');
+    mp4[8] = 0; mp4[9] = 0; mp4[10] = 0; mp4[11] = 0;
+    mp4.writeUInt32BE(1000, 20);  // timescale
+    mp4.writeUInt32BE(10000, 24); // duration = 10 秒
+    fs.writeFileSync(path.join(probeDir, 't.m4a'), mp4);
+    const dm = new DownloadManager({ mediaRoot: probeDir, resolveUrl: async () => ({ url: 'http://127.0.0.1:1/x' }) });
+    const files = dm.listFiles();
+    const byName = Object.fromEntries(files.map((f) => [f.filename, f.bitrate]));
+    check('MP3 缓存文件显示帧头码率', byName['t.mp3'] === 128, String(byName['t.mp3']));
+    check('M4A 缓存文件显示平均码率', byName['t.m4a'] > 0, String(byName['t.m4a']));
+    fs.rmSync(probeDir, { recursive: true, force: true });
+  }
+
   fs.rmSync(dir, { recursive: true, force: true });
 
   const failed = results.filter((r) => !r.ok);

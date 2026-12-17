@@ -1,7 +1,7 @@
 <template>
   <div class="app" :class="{ fullscreen, 'controls-hidden': fullscreen && !controlsVisible }">
     <header class="topbar">
-      <div class="brand">KTV 点歌系统</div>
+      <div class="brand">麦可KTV</div>
 
       <!-- 数据源二选一。
            放在**顶栏**而不是右侧面板顶部：右栏本来就挤（数据源 44 + 分区页签 37 +
@@ -21,7 +21,7 @@
       </div>
 
       <div class="spacer"></div>
-      <div class="stat chip" v-if="status.cache">已缓存 {{ status.cache.count }} 首 · {{ fmtSize(status.cache.bytes) }}</div>
+      <div class="stat chip" v-if="status.cache" title="仅统计已下载到本地的音频/视频缓存（在线 HLS 流不落盘）；右键：打开缓存目录 / 清除缓存" @contextmenu.prevent="showCacheMenu">已缓存 {{ status.cache.count }} 首 · {{ fmtSize(status.cache.bytes) }}</div>
       <button class="phone-order" :class="{ on: lanInfo.running }" title="手机扫码点歌" aria-label="手机点歌" @click="openLan">
         <Icon name="smartphone" :size="16" />
         <span>手机点歌</span>
@@ -35,8 +35,8 @@
 
     <main class="main" :style="mainStyle">
       <section class="left">
-        <div class="stage"><VideoStage :active="hasVideo && !modalOpen" :audio="hasMedia && !hasVideo" :song="status.song" :lan-info="lanInfo" :lyric-line="currentLine" :next-line="nextLine" :lyric-lines="audioLyricLines" :lyric-index="audioLyricIndex" :lyric-status="audioLyricStatus" :playing="status.playing" :show-lyrics="lyricsOnVideo" :fullscreen="fullscreen" :bottom-inset="fullscreen && controlsVisible ? 58 : 0" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" @open-lan="openLan" /></div>
-        <LyricsBar v-show="!fullscreen && showLyrics" :song-id="status.song?.id || ''" :time="status.time" :playing="status.playing" :lyric-mode="lyricMode" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" @line="onLyricLine" @lines="onLyricLines" />
+        <div class="stage"><VideoStage :active="hasVideo && !modalOpen" :audio="hasMedia && !hasVideo" :song="status.song" :lan-info="lanInfo" :lyric-line="currentLine" :next-line="nextLine" :lyric-lines="audioLyricLines" :lyric-index="audioLyricIndex" :lyric-status="audioLyricStatus" :lyric-words="audioLyricWords" :lyric-time="status.time" :lyric-offset-ms="effectiveLyricOffset" :playing="status.playing" :show-lyrics="lyricsOnVideo" :fullscreen="fullscreen" :bottom-inset="fullscreen && controlsVisible ? 58 : 0" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" :lyric-font-scale="lyricFontScale" :vinyl-scale="vinylScale" :audio-bg-blur="audioBgBlur" :audio-bg-opacity="audioBgOpacity" @open-lan="openLan" @seek-line="seekLyricLine" /></div>
+        <LyricsBar v-show="!fullscreen && showLyrics" :song-id="status.song?.id || ''" :time="status.time" :offset-ms="effectiveLyricOffset" :playing="status.playing" :lyric-mode="lyricMode" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" @line="onLyricLine" @lines="onLyricLines" />
         <PlayerControls
           :song-name="displayName"
           :song-singer="displaySinger"
@@ -54,12 +54,20 @@
           :fullscreen="fullscreen"
           :show-lyrics="showLyrics"
           :lyrics-on-video="lyricsOnVideo"
+          :lyric-mode="lyricMode"
+          :lyric-offset-ms="effectiveLyricOffset"
           :pitch="status.pitch || 0"
           :pitch-supported="!!status.pitchSupported"
           @toggle="call('toggle')"
           @lyrics="toggleLyrics"
+          @lyric-mode="setLyricMode"
+          @offset-step="stepLyricOffset"
+          @offset-set="setLyricOffsetValue"
+          @offset-reset="resetLyricOffset"
+          @import-lyrics="importLyrics"
           @fullscreen="toggleFullscreen"
           @next="skipSong"
+          @replay="replaySong"
           @seek="(ms) => call('seek', ms)"
           @seek-relative="(d) => call('seekRelative', d)"
           @volume="(v) => call('setVolume', v)"
@@ -79,11 +87,11 @@
       ></div>
 
       <aside class="right" v-show="!fullscreen">
-        <div v-if="status.song" class="now-strip" :title="displayName + (displaySinger ? ' - ' + displaySinger : '')">
+        <div v-if="status.song" class="now-strip" :title="sourceDetailFull || (displayName + (displaySinger ? ' - ' + displaySinger : ''))">
           <span class="now-pulse" :class="{ on: status.playing }"></span>
           <div class="now-text">
-            <div class="now-name">{{ displayName }}</div>
-            <div class="now-sub">{{ displaySinger || '正在播放' }}</div>
+            <span class="now-name">{{ displayName }}</span>
+            <span class="now-sub">{{ displaySinger || '正在播放' }}<span v-if="sourceDetail" class="now-source"> · {{ sourceDetail }}</span></span>
           </div>
           <span class="now-time">{{ fmtTime(status.time) }} / {{ fmtTime(status.length) }}</span>
           <button class="now-mode" @click="toggleVocalMode">{{ status.vocalMode === 'accompaniment' ? '伴唱' : '原唱' }}</button>
@@ -99,6 +107,8 @@
           :queue-count="status.queueLength || 0"
           :history-count="counts.history"
           :playlist-count="counts.playlists"
+          @modal="queueModal = $event"
+          @toast="showToast"
           @order="orderSong"
           @order-next="orderSongNext"
           @play-now="playNowById"
@@ -126,6 +136,8 @@
     <SeparationDialog :open="sepOpen" :song="sepSong" :default-model="sepDefaultModel" :busy="sepBusy"
       @close="sepOpen = false" @skip="onSepSkip" @confirm="onSepConfirm" />
 
+    <ContextMenu ref="cacheMenu" />
+
     <transition name="toast">
       <div v-if="toast" class="toast" :class="toast.kind">{{ toast.text }}</div>
     </transition>
@@ -144,6 +156,7 @@ import PlaylistPicker from './components/PlaylistPicker.vue'
 import PlatformAuthDialog from './components/PlatformAuthDialog.vue'
 import LanQrDialog from './components/LanQrDialog.vue'
 import SeparationDialog from './components/SeparationDialog.vue'
+import ContextMenu from './components/ContextMenu.vue'
 
 const noop = async () => {}
 const emptyList = async () => []
@@ -159,6 +172,7 @@ const bridge = window.ktv || {
   player: new Proxy({}, { get: () => noop }),
   video: { setBounds: noop, setVisible: noop },
   window: { setFullscreen: noop },
+  cache: { openDir: noop, clear: async () => ({ ok: false, removed: 0 }) },
   onStatus: () => () => {},
   onNotice: () => () => {},
   onDownloadProgress: () => () => {},
@@ -172,6 +186,7 @@ const status = ref({
 })
 const clock = ref('')
 const toast = ref(null)
+const cacheMenu = ref(null)
 const favoriteIds = ref([])
 const downloading = ref({})
 const counts = ref({ history: 0, playlists: 0 })
@@ -189,8 +204,53 @@ const showLyrics = ref(true)
 const lyricsOnVideo = ref(true)
 // 歌词模式：auto（有逐字用逐字、缺失回退逐行）/ word / line
 const lyricMode = ref('auto')
+// 歌词偏移（毫秒）：之前只作用于 ASS 字幕，界面里的歌词条/视频歌词没跟着走
+const lyricsOffsetMs = ref(0)
+const songLyricOffsets = ref({})
+const autoLyricOffsets = ref({})
+/** 当前歌曲的偏移：只认用户手动设的逐歌偏移，没有就走全局；不自动加任何偏移 */
+const effectiveLyricOffset = computed(() => {
+  const id = status.value.song?.id
+  if (!id) return lyricsOffsetMs.value
+  const manual = songLyricOffsets.value[id]
+  if (manual !== undefined) return Number(manual) || 0
+  return lyricsOffsetMs.value
+})
+/** 当前歌曲的音频/歌词真实来源；跨平台兜底时一定要让用户看见 */
+const sourceDetailFull = computed(() => {
+  const s = status.value.song
+  if (!s) return ''
+  const label = (p) => ({ qq: 'QQ音乐', netease: '网易云', kugou: '酷狗', kuwo: '酷我', migu: '咪咕', qishui: '汽水', bilibili: 'B站' }[p] || p || '未知')
+  let base = `选曲：${label(s.platform)} · 音频：${label(s.audioPlatform || s.platform)} · 歌词：${label(s.lyricPlatform || s.audioPlatform || s.platform)}`
+  // 任何源、任何模式：悬停都带视频清晰度（MV）与音质/码率（搜歌/MV 都显示）
+  const bili = (s.audioPlatform || s.platform) === 'bilibili'
+  const fmtV = (q) => (/^\d+$/.test(String(q)) ? `${q}P` : String(q))
+  const fmtA = (q) => (/^\d+$/.test(String(q)) ? `${q}kbps` : String(q))
+  const vq = s.videoQuality || (s.mediaKind === 'mv' ? (s.quality || '') : '')
+  const aq = s.audioQuality || (s.mediaKind === 'audio' ? (s.quality || '') : '')
+  if (vq) base += ` · ${bili ? 'B站清晰度' : '视频清晰度'}：${fmtV(vq)}`
+  if (aq) base += ` · 音质：${fmtA(aq)}`
+  else base += ' · 音质：未知'
+  const d = Number(s.durationDelta)
+  if (d) base += ` · 时长差${d > 0 ? '+' : ''}${d}s`
+  return s.audioTitle ? `${base} · ${s.audioTitle}` : base
+})
+/** 窄侧栏里只放短标签，完整信息放 title 悬停，避免被截断成“时长差…” */
+const sourceDetail = computed(() => {
+  const s = status.value.song
+  if (!s) return ''
+  const short = (p) => ({ qq: 'QQ', netease: '网易', kugou: '酷狗', kuwo: '酷我', migu: '咪咕', qishui: '汽水', bilibili: 'B站' }[p] || p || '未知')
+  let base = `选曲${short(s.platform)} · 音频${short(s.audioPlatform || s.platform)} · 歌词${short(s.lyricPlatform || s.audioPlatform || s.platform)}`
+  const d = Number(s.durationDelta)
+  if (d) base += ` · 差${d > 0 ? '+' : ''}${d}s`
+  return base
+})
 const lyricColor = ref('#27cca4')
 const lyricNextColor = ref('#96acce')
+const lyricFontScale = ref(1)
+const vinylScale = ref(1)
+const audioBgBlur = ref(42)
+const audioBgOpacity = ref(1)
 // 数据源模式：maidong（麦动曲库）/ online（只用在线源）。两套环境二选一。
 const sourceMode = ref('maidong')
 // 界面主题：只改 <html data-theme>，颜色全在 styles.css 的变量里
@@ -206,18 +266,20 @@ const currentLine = ref('')      // 当前歌词行（设置变更时用它重�
 const nextLine = ref('')         // 下一行预览（音频播放时显示在舞台歌词叠层里）
 const audioLyricLines = ref([])  // 音频播放模式左右分栏右侧的完整歌词
 const audioLyricIndex = ref(-1)
+const audioLyricWords = ref([])
 const audioLyricStatus = ref('')
 let lastVideoLine = null
 const pickerOpen = ref(false)
 // 点歌播放后询问是否 AI 分离 + 选模型
 const sepOpen = ref(false)
+const queueModal = ref(false)
 const sepSong = ref(null)
 const sepBusy = ref(false)
 const sepDefaultModel = ref('htdemucs')
 const sepSettings = ref({ separationMode: 'off', askBeforeSeparate: true, separatorModel: 'htdemucs' })
 const sepAsked = new Set()
 // 原生视频窗口永远盖在 HTML 之上，弹窗打开时必须把它藏掉，否则弹窗会被挖掉一块
-const modalOpen = computed(() => settingsOpen.value || pickerOpen.value || authOpen.value || lanOpen.value || sepOpen.value)
+const modalOpen = computed(() => settingsOpen.value || pickerOpen.value || authOpen.value || lanOpen.value || sepOpen.value || queueModal.value)
 const playlistPicker = ref(null)
 
 // ⚠️ 不能只看 filePath：队列放完之后 player.stop() 并**不会清掉** filePath，
@@ -246,6 +308,28 @@ function showToast(text, kind = 'warn', ms = 4200) {
   toast.value = { text, kind }
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => { toast.value = null }, ms)
+}
+
+function showCacheMenu(event) {
+  cacheMenu.value?.open(event, [
+    { action: 'open', label: '打开缓存目录' },
+    { action: 'clear', label: '清除缓存…' },
+  ], {
+    title: '已缓存媒体',
+    onPick: async (action) => {
+      if (action === 'open') {
+        const ok = await bridge.cache?.openDir?.()
+        if (ok === false) showToast('打开缓存目录失败', 'warn')
+      } else if (action === 'clear') {
+        if (!window.confirm('确定清除所有已缓存的歌曲文件？正在播放的歌曲会自动保留。')) return
+        try {
+          const r = await bridge.cache?.clear?.()
+          if (r?.ok) showToast(`已清理 ${r.removed} 个缓存文件，释放 ${fmtSize(r.bytes)}`, 'ok', 3200)
+          else showToast('清除缓存失败', 'warn')
+        } catch (e) { showToast('清除缓存失败：' + e.message, 'warn') }
+      }
+    },
+  })
 }
 
 function fmtSize(bytes) {
@@ -375,6 +459,7 @@ function openAuth(platform) {
   authOpen.value = true
 }
 
+
 function onAuthChanged() {
   side.value?.refreshAuth?.()
 }
@@ -461,6 +546,62 @@ async function toggleVocalMode() {
   await call('setVocalMode', next)
 }
 
+async function replaySong() {
+  if (!hasMedia.value) return
+  try {
+    await call('seek', 0)
+    if (!status.value.playing) await call('toggle')
+  } catch { /* 忽略 */ }
+}
+
+async function seekLyricLine(ms) {
+  // 行时间是原始时间轴，点歌词跳转时要扣掉偏移才能落到同一句
+  await call('seek', Math.max(0, (Number(ms) || 0) - effectiveLyricOffset.value))
+  if (!status.value.playing) { try { await call('toggle') } catch { /* 忽略 */ } }
+}
+
+/** 播放界面直接微调当前歌曲的歌词偏移（写入逐歌设置，不影响其他歌） */
+async function writeManualLyricOffset(next) {
+  const id = status.value.song?.id
+  if (!id) return
+  const map = { ...songLyricOffsets.value, [id]: Math.max(-10000, Math.min(10000, Math.round(next))) }
+  songLyricOffsets.value = map   // 先本地生效，长按连点不等 IPC 回包
+  try { await bridge.settings.update({ songLyricOffsets: map }) } catch { /* 忽略 */ }
+}
+async function stepLyricOffset(delta) {
+  await writeManualLyricOffset(effectiveLyricOffset.value + Number(delta || 0))
+}
+async function setLyricOffsetValue(ms) {
+  await writeManualLyricOffset(Number(ms) || 0)
+}
+async function resetLyricOffset() {
+  const id = status.value.song?.id
+  if (!id) return
+  const manual = { ...songLyricOffsets.value }; delete manual[id]
+  const auto = { ...autoLyricOffsets.value }; delete auto[id]
+  songLyricOffsets.value = manual
+  autoLyricOffsets.value = auto
+  try { await bridge.settings.update({ songLyricOffsets: manual, autoLyricOffsets: auto }) } catch { /* 忽略 */ }
+}
+
+async function setLyricMode(mode) {
+  const next = mode === 'line' ? 'line' : 'word'
+  lyricMode.value = next
+  try { await bridge.settings.update({ lyricMode: next }) } catch { /* 忽略 */ }
+  showToast(next === 'line' ? '歌词已切到逐行模式' : '歌词已切到逐字模式（有逐字时优先逐字）', 'ok', 2200)
+}
+
+async function importLyrics() {
+  const songId = status.value?.song?.id
+  if (!songId) { showToast('先点一首歌再导入歌词', 'warn'); return }
+  try {
+    const r = await bridge.lyrics?.importFile?.(songId)
+    if (!r || r.canceled) return
+    if (!r.ok) { showToast('导入歌词失败：' + (r.error || '格式不支持'), 'warn', 4200); return }
+    showToast(r.wordLevel ? '已导入逐字歌词（优先使用）' : '已导入逐行歌词', 'ok', 3200)
+  } catch (e) { showToast('导入歌词失败：' + e.message, 'warn', 4200) }
+}
+
 async function toggleLyrics() {
   lyricsOnVideo.value = !lyricsOnVideo.value
   lastVideoLine = null
@@ -491,10 +632,11 @@ async function onLyricLine(text, next) {
   try { await bridge.lyrics.setVideoText(want) } catch { /* 忽略 */ }
 }
 
-function onLyricLines(lines, index, statusText) {
+function onLyricLines(lines, index, statusText, wordRows) {
   audioLyricLines.value = Array.isArray(lines) ? lines : []
   audioLyricIndex.value = Number.isInteger(index) ? index : -1
   audioLyricStatus.value = statusText || ''
+  audioLyricWords.value = Array.isArray(wordRows) ? wordRows : []
 }
 
 /**
@@ -525,8 +667,23 @@ async function onSettingsChanged() {
     if (typeof s.lyricMode === 'string' && s.lyricMode !== lyricMode.value) {
       lyricMode.value = s.lyricMode; changed = true
     }
+    if (typeof s.lyricsOffsetMs === 'number' && s.lyricsOffsetMs !== lyricsOffsetMs.value) {
+      lyricsOffsetMs.value = s.lyricsOffsetMs; changed = true
+    }
+    if (s.songLyricOffsets && typeof s.songLyricOffsets === 'object'
+        && JSON.stringify(s.songLyricOffsets) !== JSON.stringify(songLyricOffsets.value)) {
+      songLyricOffsets.value = s.songLyricOffsets; changed = true
+    }
+    if (s.autoLyricOffsets && typeof s.autoLyricOffsets === 'object'
+        && JSON.stringify(s.autoLyricOffsets) !== JSON.stringify(autoLyricOffsets.value)) {
+      autoLyricOffsets.value = s.autoLyricOffsets; changed = true
+    }
     if (typeof s.lyricColor === 'string' && s.lyricColor !== lyricColor.value) lyricColor.value = s.lyricColor
     if (typeof s.lyricNextColor === 'string' && s.lyricNextColor !== lyricNextColor.value) lyricNextColor.value = s.lyricNextColor
+    if (typeof s.lyricFontScale === 'number') lyricFontScale.value = Math.max(0.7, Math.min(1.6, s.lyricFontScale))
+    if (typeof s.vinylScale === 'number') vinylScale.value = Math.max(0.6, Math.min(1.6, s.vinylScale))
+    if (typeof s.audioBgBlur === 'number') audioBgBlur.value = Math.max(0, Math.min(80, s.audioBgBlur))
+    if (typeof s.audioBgOpacity === 'number') audioBgOpacity.value = Math.max(0.2, Math.min(1, s.audioBgOpacity))
     if (typeof s.lyricsOnVideo === 'boolean' && s.lyricsOnVideo !== lyricsOnVideo.value) {
       lyricsOnVideo.value = s.lyricsOnVideo; changed = true
     }
@@ -552,7 +709,7 @@ async function call(method, ...args) {
 function bumpActivity() {
   controlsVisible.value = true
   clearTimeout(activityTimer)
-  if (fullscreen.value) activityTimer = setTimeout(() => { controlsVisible.value = false }, 3200)
+  if (fullscreen.value) activityTimer = setTimeout(() => { controlsVisible.value = false }, 1200)
 }
 
 function isEditableTarget(e) {
@@ -581,13 +738,15 @@ function onKey(e) {
   else if (e.key === 'Escape' && fullscreen.value) toggleFullscreen()
 }
 
-let offStatus = null, offNotice = null, offDownload = null, offVideoDbl = null, offUiActivity = null, clockTimer = null, countTimer = null, activityTimer = null, lanTimer = null
+let offStatus = null, offNotice = null, offDownload = null, offVideoDbl = null, offUiActivity = null, offSettings = null, clockTimer = null, countTimer = null, activityTimer = null, lanTimer = null
 
 onMounted(async () => {
   offStatus = bridge.onStatus((s) => { status.value = s })
   // 视频区双击由主进程检测后通知（原生视频窗口会吞掉 HTML 的鼠标事件）
   offVideoDbl = bridge.video?.onDoubleClick?.(() => toggleFullscreen())
   offUiActivity = bridge.onUiActivity?.(() => bumpActivity())
+  // 主进程自动写入的逐歌偏移要立刻反映到界面
+  offSettings = bridge.settings?.onChanged?.(() => { onSettingsChanged() })
   window.addEventListener('mousemove', bumpActivity)
   window.addEventListener('pointerdown', bumpActivity)
   offNotice = bridge.onNotice((n) => showToast(n.text, n.kind === 'ok' ? 'ok' : 'warn', 5200))
@@ -615,8 +774,15 @@ onMounted(async () => {
     if (typeof s.showLyrics === 'boolean') showLyrics.value = s.showLyrics
     if (typeof s.lyricsOnVideo === 'boolean') lyricsOnVideo.value = s.lyricsOnVideo
     if (typeof s.lyricMode === 'string') lyricMode.value = s.lyricMode
+    if (typeof s.lyricsOffsetMs === 'number') lyricsOffsetMs.value = s.lyricsOffsetMs
+    if (s.songLyricOffsets && typeof s.songLyricOffsets === 'object') songLyricOffsets.value = s.songLyricOffsets
+    if (s.autoLyricOffsets && typeof s.autoLyricOffsets === 'object') autoLyricOffsets.value = s.autoLyricOffsets
     if (typeof s.lyricColor === 'string') lyricColor.value = s.lyricColor
     if (typeof s.lyricNextColor === 'string') lyricNextColor.value = s.lyricNextColor
+    if (typeof s.lyricFontScale === 'number') lyricFontScale.value = Math.max(0.7, Math.min(1.6, s.lyricFontScale))
+    if (typeof s.vinylScale === 'number') vinylScale.value = Math.max(0.6, Math.min(1.6, s.vinylScale))
+    if (typeof s.audioBgBlur === 'number') audioBgBlur.value = Math.max(0, Math.min(80, s.audioBgBlur))
+    if (typeof s.audioBgOpacity === 'number') audioBgOpacity.value = Math.max(0.2, Math.min(1, s.audioBgOpacity))
     if (typeof s.sourceMode === 'string') sourceMode.value = s.sourceMode === 'online' ? 'online' : 'maidong'
     if (typeof s.theme === 'string') applyTheme(s.theme)
     if (typeof s.uiDensity === 'string') applyDensity(s.uiDensity)
@@ -640,7 +806,7 @@ watch(
   () => {
     const s = status.value || {}
     const id = s.song?.id || ''
-    if (!id || s.hasAccompaniment || !s.filePath || s.isStream) return
+    if (!id || s.hasAccompaniment || !s.filePath) return
     const cfg = sepSettings.value
     if (cfg.separationMode !== 'plugin') return
     if (cfg.askBeforeSeparate === false) return
@@ -657,6 +823,11 @@ function onSepSkip() { sepOpen.value = false }
 async function onSepConfirm({ model, dontAsk }) {
   sepOpen.value = false
   sepBusy.value = true
+  if (status.value?.isStream) {
+    sepBusy.value = false
+    showToast('在线播放中暂不能 AI 分离，缓存完成后可再点这首歌或在设置里手动分离', 'warn', 6000)
+    return
+  }
   sepSettings.value.separatorModel = model
   try {
     const patch = { separatorModel: model, separationMode: 'plugin' }
@@ -672,7 +843,7 @@ async function onSepConfirm({ model, dontAsk }) {
 }
 
 onBeforeUnmount(() => {
-  offStatus?.(); offNotice?.(); offDownload?.(); offVideoDbl?.(); offUiActivity?.()
+  offStatus?.(); offNotice?.(); offDownload?.(); offVideoDbl?.(); offUiActivity?.(); offSettings?.()
   window.removeEventListener('mousemove', bumpActivity)
   window.removeEventListener('pointerdown', bumpActivity)
   clearInterval(clockTimer); clearInterval(countTimer); clearInterval(lanTimer); clearTimeout(toastTimer); clearTimeout(activityTimer)
@@ -697,7 +868,7 @@ onBeforeUnmount(() => {
 .app.fullscreen :deep(.controls) {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 30;
   border-radius: 0;
-  transition: opacity .18s ease, transform .18s ease;
+  transition: opacity .12s ease, transform .12s ease;
 }
 .app.fullscreen.controls-hidden :deep(.controls) {
   opacity: 0; transform: translateY(100%); pointer-events: none; visibility: hidden;
@@ -775,9 +946,10 @@ onBeforeUnmount(() => {
 }
 .now-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); flex: none; }
 .now-pulse.on { background: var(--focus); box-shadow: 0 0 8px var(--focus); }
-.now-text { flex: 1; min-width: 0; }
-.now-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.now-sub { margin-top: 1px; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; white-space: nowrap; overflow: hidden; }
+.now-name { flex: 0 0 auto; max-width: 45%; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-sub { min-width: 0; font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-source { color: var(--dim-2); }
 .now-time { flex: none; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .now-mode { flex: none; padding: 3px 7px; font-size: 11px; border-radius: 999px; background: var(--focus-fill); border-color: var(--focus-border); color: var(--on-focus); }
 .now-line { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--focus); opacity: .85; transition: width .2s; }

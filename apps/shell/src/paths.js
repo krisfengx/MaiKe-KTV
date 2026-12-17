@@ -87,12 +87,31 @@ function pickDataRoot(app) {
     || (process.argv.find((a) => a.startsWith('--data-dir=')) || '').slice('--data-dir='.length);
   if (explicit) return explicit;
 
+  // 兼容改名前的 userData：productName 变了，Electron 默认的 userData 目录也会跟着变
+  // （%APPDATA%\KTV点歌系统 -> %APPDATA%\麦可KTV）。老机器的本地存储还在旧目录里，
+  // 若新目录尚未建立就沿用旧的。必须在 app ready 之前调用 setPath。
+  try {
+    const userData = app.getPath('userData');
+    const legacyUserData = path.join(app.getPath('appData'), 'KTV点歌系统');
+    if (!fs.existsSync(userData) && fs.existsSync(legacyUserData)) {
+      app.setPath('userData', legacyUserData);
+    }
+  } catch { /* 非 Electron 环境，忽略 */ }
+
   const MIN_FREE_BYTES = 20 * 1024 * 1024 * 1024;   // 留 20GB 余量
   const candidates = listFixedDrives()
     .filter((d) => d.root[0].toUpperCase() !== 'C' && d.free >= MIN_FREE_BYTES)
     .sort((a, b) => b.free - a.free);               // 取剩余空间最大的
 
-  if (candidates.length) return path.join(candidates[0].root, 'KTV点歌系统');
+  if (candidates.length) {
+    const root = candidates[0].root;
+    const current = path.join(root, '麦可KTV');
+    // 曲库 988MB + 缓存 + 用户状态都在旧目录里。新目录还不存在而旧目录有数据时
+    // 继续用旧的，否则升级后会被当成全新安装，老数据"凭空消失"。
+    const legacy = path.join(root, 'KTV点歌系统');
+    if (!fs.existsSync(current) && fs.existsSync(legacy)) return legacy;
+    return current;
+  }
 
   // 没有合适的非系统盘，退回 AppData（会在 C 盘，但至少能跑）
   return app.getPath('userData');

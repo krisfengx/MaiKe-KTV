@@ -5,12 +5,12 @@
   "description": "Windows 桌面版 KTV 点歌系统",
   "main": "src/main.js",
   "scripts": {
-    "start": "electron .",
-    "dev": "electron . --dev",
+    "start": "electron . --disable-gpu --in-process-gpu",
+    "dev": "node scripts/dev-with-vite.js",
     "smoke": "electron . --smoke",
     "test:live": "node test/live-play-test.js && node test/live-recovery-test.js && node test/live-cache-test.js",
     "diag": "node --experimental-sqlite --no-warnings test/diag-song.js",
-    "test:unit": "node ../player/test/ts-source-test.js && node ../player/test/mpv-player-test.js && node ../player/test/subtitle-attach-test.js && node ../player/test/source-switch-test.js && node ../player/test/accomp-hotswitch-test.js && node test/online-queue-async-test.js && node test/ipc-channels-test.js && node test/platform-auth-test.js && node test/state-test.js && node test/supervisor-test.js && node test/downloads-test.js && node test/repair-test.js && node test/tsdecrypt-test.js && node test/separator-test.js && node test/lyrics-test.js && node test/ass-lyrics-test.js && node test/covers-test.js && node test/lan-test.js",
+    "test:unit": "node ../player/test/ts-source-test.js && node ../player/test/mpv-player-test.js && node ../player/test/subtitle-attach-test.js && node ../player/test/source-switch-test.js && node ../player/test/accomp-hotswitch-test.js && node test/online-queue-async-test.js && node test/ipc-channels-test.js && node test/platform-auth-test.js && node test/state-test.js && node test/supervisor-test.js && node test/downloads-test.js && node test/repair-test.js && node test/tsdecrypt-test.js && node test/separator-test.js && node test/lyrics-test.js && node test/ass-lyrics-test.js && node test/hls-cache-test.js && node test/cache-policy-test.js && node test/covers-test.js && node test/lan-test.js",
     "dist": "electron-builder --win",
     "dist:dir": "electron-builder --win --dir"
   },
@@ -23,11 +23,11 @@
     "electron": "^33.0.0",
     "electron-builder": "^26.15.3"
   },
-  "author": "ktv-desktop",
+  "author": "maike-ktv",
   "build": {
     "appId": "com.ktv.desktop",
-    "productName": "KTV点歌系统",
-    "executableName": "KTV Desktop",
+    "productName": "麦可KTV",
+    "executableName": "MaiKeKTV",
     "copyright": "Copyright © 2026",
     "directories": {
       "output": "../../release",
@@ -87,7 +87,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "KTV点歌系统"
+      "shortcutName": "麦可KTV"
     }
   }
 }

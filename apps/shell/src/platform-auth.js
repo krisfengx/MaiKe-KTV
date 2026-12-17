@@ -15,6 +15,9 @@ const PLATFORM_INFO = Object.freeze({
   migu: { label: '咪咕', loginUrl: 'https://music.migu.cn/', cookieUrl: 'https://music.migu.cn/', cookies: ['migu_music_token', 'music_token'] },
   // 酷我网页版登录后写 userid / sid / t3 等 Cookie；?login=open 直接弹出登录框
   kuwo: { label: '酷我', loginUrl: 'https://www.kuwo.cn/?login=open', cookieUrl: 'https://www.kuwo.cn/', cookies: ['userid', 'sid', 't3'] },
+  // B站登录：SESSDATA 是鉴权主 Cookie，bili_jct 是 CSRF 令牌，DedeUserID 是用户 ID
+  bilibili: { label: '哔哩哔哩', loginUrl: 'https://passport.bilibili.com/login', cookieUrl: 'https://www.bilibili.com/', cookies: ['SESSDATA', 'bili_jct', 'DedeUserID'] },
+  qishui: { label: '汽水', loginUrl: 'https://music.douyin.com/qishui/', cookieUrl: 'https://www.qishui.com/', cookies: ['sessionid', 'sessionid_ss', 'sid_tt', 'uid_tt', 'passport_csrf_token'] },
 });
 
 function cookieHeader(cookies = []) {

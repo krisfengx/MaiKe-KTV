@@ -55,7 +55,7 @@ pan=stereo|c0=c0-c1|c1=c1-c0
 设置页「数据位置」新增曲库迁移：
 
 - 选择目标目录；
-- 目标位置为 `<目标目录>\KTV Desktop\catalog\muse.db`；
+- 目标位置为 `<目标目录>\麦可KTV\datalog\muse.db`；
 - 先停止曲库服务，再复制数据库，复制后校验大小；
 - 更新 `catalogDir` 设置并重启曲库服务；
 - 成功后尝试删除旧 muse.db；失败则保留旧文件。

@@ -24,6 +24,8 @@
  */
 'use strict';
 
+const { shareTitle } = require('./platforms/common');
+
 const NETEASE_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
   'Referer': 'https://music.163.com',
@@ -38,6 +40,20 @@ function cleanKeyword(kw) {
     .replace(/（[^）]*(HD|MV|DJ版|Live|伴奏|原版)[^）]*）/gi, '')
     .replace(/\[[^\]]*\]/g, '')
     .trim();
+}
+
+/** 标题归一化：去掉括号补充说明，用于跨平台兜底匹配（如「연애의 조건 (LOVE OPTIONS) (恋爱的条件)」） */
+function baseSongTitle(s) {
+  return String(s || '')
+    .replace(/[（(【\[].*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+function sameSongTitle(a, b) {
+  const x = baseSongTitle(a);
+  const y = baseSongTitle(b);
+  return !!x && !!y && (x === y || x.includes(y) || y.includes(x));
 }
 
 function unescapeHtml(s) {
@@ -181,26 +197,33 @@ async function resolveNeteaseAudioUrl(songId, opts = {}, ctx = {}) {
   if (!songId) return { ok: false, error: '缺少歌曲 id' };
   if (!ctx?.cookie) return { ok: false, reason: 'AUTH_REQUIRED', error: '请先登录网易云账号以播放原唱音频' };
   const id = String(songId).replace(/^online:netease:/, '');
-  const level = opts.level || 'standard';
-  const url = `https://music.163.com/api/song/enhance/player/url/v1?ids=%5B${encodeURIComponent(id)}%5D&level=${encodeURIComponent(level)}&encodeType=mp3`;
-  try {
-    const json = await getJson(url, neteaseHeaders(ctx));
-    const d = (json?.data || [])[0] || {};
-    if (json?.code === 200 && d.url) {
+  const level = opts.level || (ctx?.preferHighBitrate ? 'exhigh' : 'standard');
+  const requestLevel = async (lv) => {
+    const url = `https://music.163.com/api/song/enhance/player/url/v1?ids=%5B${encodeURIComponent(id)}%5D&level=${encodeURIComponent(lv)}&encodeType=mp3`;
+    try {
+      const json = await getJson(url, neteaseHeaders(ctx));
+      const d = (json?.data || [])[0] || {};
+      if (json?.code === 200 && d.url) {
+        return {
+          ok: true, url: d.url,
+          quality: d.br ? Math.round(d.br / 1000) : null,
+          audioQuality: d.br ? `${Math.round(d.br / 1000)}kbps ${String(d.type || 'mp3').toUpperCase()}` : '标准音质',
+          size: d.size || 0, type: d.type || 'mp3',
+          platform: 'netease', source: 'netease-audio', level: lv,
+        };
+      }
       return {
-        ok: true, url: d.url,
-        quality: d.br ? Math.round(d.br / 1000) : null,
-        size: d.size || 0, type: d.type || 'mp3',
-        platform: 'netease', source: 'netease-audio',
+        ok: false, reason: 'NO_PLAYABLE_RESOURCE', code: d.code ?? json?.code,
+        error: '网易云没有返回可播放的原唱音频（可能需要 VIP 或版权限制）',
       };
+    } catch (e) {
+      return { ok: false, error: '取网易云音频地址失败: ' + e.message };
     }
-    return {
-      ok: false, reason: 'NO_PLAYABLE_RESOURCE', code: d.code ?? json?.code,
-      error: '网易云没有返回可播放的原唱音频（可能需要 VIP 或版权限制）',
-    };
-  } catch (e) {
-    return { ok: false, error: '取网易云音频地址失败: ' + e.message };
-  }
+  };
+  const high = await requestLevel(level);
+  // 高码率没有不等于不能播：网易云有时会直接降级返回，若它干脆不给地址就再按标准音质取一次
+  if (!high.ok && level !== 'standard') return requestLevel('standard');
+  return high;
 }
 
 /**
@@ -233,16 +256,44 @@ async function searchKuwo(keyword, opts = {}) {
       let rid = String(it.MUSICRID || '');
       if (rid.startsWith('MUSIC_')) rid = rid.slice(6);
       const hasMv = String(it.MVFLAG || '') === '1';
+      const fee = it.payInfo?.feeType || {};
+      const requiresVip = String(fee.song || '') === '1'
+        && (String(it.payInfo?.paytype || '') === '3' || String(it.tpay || '') === '1');
       let cover = it.web_albumpic_short || it.albumpic || '';
       if (cover && !/^https?:/i.test(cover)) cover = 'https://img1.kuwo.cn/star/albumcover/' + cover;
       return {
         platform: 'kuwo', id: rid,
         title: unescapeHtml(it.SONGNAME), artist: unescapeHtml(it.ARTIST || '未知'),
         duration: Number(it.DURATION) || 0, hasMv, mvId: hasMv ? rid : null,
+        requiresVip,
         album: unescapeHtml(it.ALBUM || it.album || ''), cover: httpsUrl(cover),
       };
     }).filter((s) => s.id);
-    return { ok: true, songs: opts.onlyMv ? songs.filter((s) => s.hasMv) : songs, hasMore: list.length >= pageSize };
+
+    // 搜索词可能是「马里奥 主角」「主角 马里奥」甚至「马里奥的主角」：
+    // 按歌名/歌手同时打分，严格匹配排最前，VIP/版权曲不额外过滤。
+    const tokens = kw.replace(/的/g, ' ').split(/[\s()[\]【】（）|+、,，&]+/).map((x) => x.toLowerCase())
+      .filter((x) => x && !/^(的|会员|vip|歌曲|官方|mv|video)$/i.test(x));
+    const score = (s) => {
+      const title = cleanKeyword(s.title).toLowerCase();
+      const artist = String(s.artist || '').toLowerCase();
+      let n = 0;
+      for (const tok of tokens) {
+        if (title === tok) n += 6;
+        else if (title.includes(tok)) n += 3;
+        if (artist.includes(tok)) n += 3;
+      }
+      // 歌曲模式不做任何剔除/降权：会员曲、伴奏、翻唱都照样返回，只按匹配度排序。
+      return n;
+    };
+    songs.sort((a, b) => score(b) - score(a));
+
+    // 两种模式严格划界：MV 模式只留 MV，歌曲模式不过滤任何曲目。
+    if (opts.onlyMv) {
+      const mvSongs = songs.filter((s) => s.hasMv);
+      return { ok: true, songs: mvSongs, hasMore: list.length >= pageSize };
+    }
+    return { ok: true, songs, hasMore: list.length >= pageSize };
   } catch (e) {
     return { ok: false, error: `酷我搜索失败: ${e.message}` };
   }
@@ -251,13 +302,121 @@ async function searchKuwo(keyword, opts = {}) {
 /**
  * 取酷我的可播放音频直链（备源用）。
  */
-async function resolveKuwoAudioUrl(rid) {
+/** 酷我最近对部分/全部歌曲返回 11 秒占位音频（内容就是「当前仅在手机端播放」） */
+function isKuwoPlaceholder(url) {
+  return /\/588957081\.mp3(?:\?|$)/i.test(String(url || ''));
+}
+
+/** B站兜底候选里要剔除明显的无人声版本，否则会出现“只有伴奏没有人唱” */
+const VOCALLESS_RE = /(伴奏|纯音乐|和声|无人声|inst(?:rumental)?|karaoke|cover|翻唱|串烧|鼓谱|音高测量|清唱|demo|试听)/i;
+// B站标题常用 𝐇𝐢-𝐑𝐞𝐬 这类数学粗体字符，NFKC 归一化后才能命中 Hi-res 规则
+function hasVocals(title) { return !VOCALLESS_RE.test(String(title || '').normalize('NFKC')); }
+
+/** B站候选排序：先尽量靠近搜索条目，再优先高品质音频版本（关键词统一 +100） */
+function biliCandidateScore(title, duration, expected) {
+  const t = String(title || '').normalize('NFKC');
+  let score = 0;
+  if (/hi[- ]?res|hires|无损|lossless|flac|高解析|母带|master|hifi|高保真|录音棚|studio|杜比|dolby|atmos|全景声|发烧|大声听|百万豪装/i.test(t)) score += 100;
+  if (/4k|1080p|蓝光|\bbd\b/i.test(t)) score += 10;
+  if (/live|现场|演唱会|巡演|concert|dj|remix|加速|降调|变速/i.test(t)) score -= 80;
+  const diff = Math.abs((Number(duration) || 0) - (Number(expected) || 0));
+  return score - Math.min(diff, 60) * 2;
+}
+
+/**
+ * 兜底音源的总时长必须和搜索条目基本一致。
+ * 差太多通常是 live/剪辑/串烧版本，歌词按原曲时间轴就会整体错位。
+ */
+/** 不再自动推算歌词偏移：时长差只提示，逐歌偏移完全由用户手动调 */
+function suggestedLyricOffsetMs() { return 0; }
+
+function durationClose(actual, expected) {
+  const a = Number(actual) || 0;
+  const e = Number(expected) || 0;
+  if (!a || !e) return true; // 没时长信息时不拦，避免误杀
+  return Math.abs(a - e) <= Math.max(5, e * 0.03);
+}
+
+/** 酷我返回占位提示时，按同曲名+歌手回退到酷狗可播版本（歌词仍按酷我原曲加载） */
+async function resolveKuwoPlaceholderFallback(rid, opts = {}, ctx = {}) {
+  if (ctx?.disableFallback) return null;
+  const title = String(opts.title || '').trim();
+  if (!title) return null;
+  try {
+    const kugou = require('./platforms/kugou');
+    const kw = `${title} ${opts.artist || ''}`.trim();
+    const found = await kugou.search(kw, { page: 1, pageSize: 10 }, { cookie: ctx.kugouCookie || '' });
+    const hit = (found.songs || []).find((s) => {
+      const t = String(s.title || '').replace(/\s*[（(].*$/, '').trim();
+      const okTitle = t === title || t.includes(title) || title.includes(t);
+      const okArtist = !opts.artist || String(s.artist || '').includes(String(opts.artist).slice(0, 2));
+      return okTitle && okArtist;
+    });
+    if (!hit) return null;
+    const alt = await kugou.resolveAudio(hit.id, { duration: opts.duration || hit.duration }, { cookie: ctx.kugouCookie || '' });
+    if (alt.ok) {
+      return {
+        ...alt, fallbackPlatform: 'kugou', source: 'kuwo-kugou',
+        lyricPlatform: 'kuwo', lyricId: String(rid),
+        warning: '酷我当前只返回手机端提示，已自动用同曲的可播版本播放；歌词仍按酷我原曲加载。',
+      };
+    }
+    // 酷狗未登录/无权限时再试网易云
+    const ns = await searchNetease(kw, { page: 1, pageSize: 5 }, { cookie: ctx.neteaseCookie || '' });
+    const nhit = (ns.songs || []).find((s) => {
+      const okTitle = sameSongTitle(s.title, title);
+      const okArtist = !opts.artist || String(s.artist || '').includes(String(opts.artist).slice(0, 2));
+      return okTitle && okArtist;
+    });
+    let nr = null;
+    if (nhit) {
+      nr = await resolveNeteaseAudioUrl(nhit.id, { duration: opts.duration || nhit.duration }, { cookie: ctx.neteaseCookie || '' });
+      if (nr.ok) {
+        return {
+          ...nr, fallbackPlatform: 'netease', source: 'kuwo-netease',
+          lyricPlatform: 'kuwo', lyricId: String(rid),
+          warning: '酷我当前只返回手机端提示，已自动用同曲的可播版本播放；歌词仍按酷我原曲加载。',
+        };
+      }
+    }
+    // 最后回退 B站（免登录）：按歌名+时长找同曲 MV/音频
+    const bili = require('./platforms/bilibili');
+    const bs = await bili.search(kw, { page: 1, pageSize: 10 }, {});
+    // 标题命中且时长接近的候选都试一遍：第一个实际时长对不上就换下一个
+    const candidates = (bs.songs || [])
+      .filter((s) => {
+        const t = String(s.title || '').normalize('NFKC');
+        return (t.includes(title) || title.includes(t)) && hasVocals(t) && durationClose(s.duration, opts.duration);
+      })
+      .sort((x, y) => biliCandidateScore(y.title, y.duration, opts.duration) - biliCandidateScore(x.title, x.duration, opts.duration)
+        || Math.abs((Number(x.duration) || 0) - Number(opts.duration || 0)) - Math.abs((Number(y.duration) || 0) - Number(opts.duration || 0)));
+    for (const bhit of candidates) {
+      const br = await bili.resolveAudio(bhit.id,
+        { quality: ctx.biliQuality || ctx.quality, hires: ctx.biliHires !== false },
+        { cookie: ctx.biliCookie || '', biliQuality: ctx.biliQuality, biliHires: ctx.biliHires });
+      // resolveCid 拿到的是实际分 P 时长；搜索标题相同但 live/剪辑版会差几十秒，必须挡掉
+      if (br.ok && durationClose(br.duration || bhit.duration, opts.duration)) {
+        return {
+          ...br, fallbackPlatform: 'bilibili', source: 'kuwo-bilibili',
+          fallbackTitle: String(bhit.title || ''),
+          lyricPlatform: 'kuwo', lyricId: String(rid),
+          warning: '酷我当前只返回手机端提示，已自动用 B站同曲播放；歌词仍按酷我原曲加载。',
+        };
+      }
+    }
+    return null;
+  } catch { return null; }
+}
+
+async function resolveKuwoAudioUrl(rid, opts = {}, ctx = {}) {
   if (!rid) return { ok: false, error: '缺少曲目 id' };
   try {
     const id = String(rid).startsWith('MUSIC_') ? String(rid) : `MUSIC_${rid}`;
     // 手机端用的新接口：convert_url3 返回 {"code":200,"url":"https://..."}。
     // 老 convert_url + response=url 是 PC 时代的纯文本接口，经常返回过期 CDN。
-    const url = `https://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=${encodeURIComponent(id)}&format=mp3`;
+    const br = ctx?.preferHighBitrate ? '&br=320kmp3' : '';
+    let audioQuality = ctx?.preferHighBitrate ? 'MP3 320kbps' : 'MP3';
+    const url = `https://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=${encodeURIComponent(id)}&format=mp3${br}`;
     const res = await fetch(url, {
       headers: { 'User-Agent': KUWO_UA, 'Referer': 'https://m.kuwo.cn/' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -269,7 +428,28 @@ async function resolveKuwoAudioUrl(rid) {
       if (Number(json.code) === 200) playable = String(json.url || '');
     } catch { if (/^https?:\/\//i.test(text)) playable = text; }
     if (!/^https?:\/\//i.test(playable)) return { ok: false, error: `酷我没有返回可播放地址：${text.slice(0, 80)}` };
-    return { ok: true, url: playable };
+    if (isKuwoPlaceholder(playable)) {
+      const alt = await resolveKuwoPlaceholderFallback(rid, opts, ctx);
+      if (alt?.ok) return alt;
+      return { ok: false, error: '酷我当前只返回「仅在手机端播放」提示，且没有找到可替代的可播音源' };
+    }
+
+    // 会员曲未登录/无权限时 convert_url3 照样返回 200，但给的是十几秒试听。
+    // 用 Content-Length 对照搜索结果里的时长兜底识别，避免把片段当完整歌曲播。
+    const expectSec = Number(opts.duration || 0);
+    if (expectSec > 30) {
+      try {
+        const head = await fetch(playable, { method: 'HEAD', signal: AbortSignal.timeout(TIMEOUT_MS) });
+        const bytes = Number(head.headers.get('content-length') || 0);
+        if (bytes > 0 && expectSec > 0) audioQuality = `MP3 ${Math.round(bytes * 8 / expectSec / 1000)}kbps`;
+        if (bytes > 0 && bytes < expectSec * 8000) {
+          // 只标记，不拦截：试听也照常播，歌词/封面照常加载
+          return { ok: true, url: playable, preview: true, quality: audioQuality, audioQuality,
+            warning: `当前酷我账号没有会员权限，播放的是试听片段（${Math.round(bytes / 1024)}KB / 应约 ${expectSec} 秒）。` };
+        }
+      } catch { /* HEAD 失败不挡播放 */ }
+    }
+    return { ok: true, url: playable, quality: audioQuality, audioQuality };
   } catch (e) {
     return { ok: false, error: `取酷我地址失败: ${e.message}` };
   }
@@ -282,6 +462,28 @@ async function hotNetease(opts = {}, ctx = {}) {
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 20));
   try {
+    // 热歌榜的 tracks 里带 mvId 的很少，MV 模式下会一条都不剩；
+    // MV 模式改取官方「最新 MV」列表，保证每个平台在两种模式下都有内容。
+    if (opts.onlyMv) {
+      const need = Math.min(50, page * pageSize);
+      const j = await getJson(`https://music.163.com/api/mv/first?limit=${need}`, neteaseHeaders(ctx));
+      const raw = Array.isArray(j?.data) ? j.data : [];
+      const start = (page - 1) * pageSize;
+      const slice = raw.slice(start, start + pageSize);
+      const songs = slice.filter((s) => s?.id).map((s) => ({
+        platform: 'netease',
+        id: String(s.id),
+        title: String(s.name || ''),
+        artist: (Array.isArray(s.artists) && s.artists.length ? s.artists : [{ name: s.artistName }])
+          .map((a) => a.name).filter(Boolean).join('/'),
+        duration: Number(s.duration) || 0,
+        hasMv: true,
+        mvId: String(s.id),
+        album: (s.alias || [])[0] || '',
+        cover: httpsUrl(s.cover),
+      }));
+      return { ok: true, songs, hasMore: start + pageSize < raw.length };
+    }
     const json = await getJson('https://music.163.com/api/playlist/detail?id=3778678', neteaseHeaders(ctx));
     const raw = json?.result?.tracks || [];
     const start = (page - 1) * pageSize;
@@ -342,7 +544,110 @@ async function hotKuwo(opts = {}) {
   }
 }
 
+/**
+ * 核对酷我登录账号有没有会员权限。
+ * 酷我对会员曲的 convert_url3 仍会返回 200，但给的是十几秒试听片段，
+ * 所以不能只看「拿到 URL」就当可播，必须先查账号权益。
+ */
+async function checkKuwoVip(ctx = {}) {
+  const cookie = String(ctx.cookie || '');
+  if (!cookie) return { ok: false, loggedIn: false, vip: false, error: '未登录酷我账号' };
+  let csrf = /(?:^|;\s*)kw_token=([^;]+)/.exec(cookie)?.[1] || '';
+  let effectiveCookie = cookie;
+  // 网页版接口要 csrf（kw_token）。登录时未必写到 Cookie，先访问主页让服务端下发。
+  if (!csrf) {
+    try {
+      const home = await fetch('https://www.kuwo.cn/', {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', Cookie: cookie },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      const setCookie = home.headers.get('set-cookie') || '';
+      csrf = /(?:^|;\s*)kw_token=([^;]+)/.exec(setCookie)?.[1] || '';
+      if (csrf) effectiveCookie = `${cookie}; kw_token=${csrf}`;
+    } catch { /* 主页拿不到就算未确认 */ }
+  }
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    Referer: 'https://www.kuwo.cn/',
+    Cookie: effectiveCookie,
+    ...(csrf ? { csrf } : {}),
+  };
+  const parseVip = (j) => {
+    const d = j?.data || j;
+    const level = Number(d?.vipLevel || d?.vip_level || d?.vipInfo?.vipLevel || 0);
+    const vip = !!(d?.vip || d?.isVip || d?.vipInfo?.vip || d?.vipInfo?.isVip
+      || d?.userVipInfo?.vip || d?.userVipInfo?.isVip || level > 0
+      || (d?.vipInfo?.vipEndTime && new Date(d.vipInfo.vipEndTime).getTime() > Date.now()));
+    return vip;
+  };
+  try {
+    const res = await fetch('https://www.kuwo.cn/api/www/account/userBaseInfo', {
+      headers, signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const j = await res.json().catch(() => null);
+    if (j?.success && j?.data) return { ok: true, loggedIn: true, vip: parseVip(j), raw: j.data };
+    if (j?.message) return { ok: false, loggedIn: true, vip: false, error: String(j.message), raw: j };
+  } catch { /* 换下一个接口 */ }
+  return { ok: false, loggedIn: true, vip: false, error: '无法确认酷我会员状态' };
+}
+
+/** 网易云分享链接/口令 → 一条可点播结果 */
+async function parseLinkNetease(link, opts = {}, ctx = {}) {
+  const text = String(link || '');
+  const id = /[?&#/]id=(\d+)/.exec(text)?.[1] || /\/song\/(\d+)/.exec(text)?.[1] || '';
+  if (id) {
+    try {
+      const j = await getJson(`https://music.163.com/api/song/detail?ids=[${id}]`, neteaseHeaders(ctx));
+      const s = j?.songs?.[0];
+      if (s?.name) {
+        const mv = Number(s.mv) || 0;
+        return { ok: true, song: {
+          platform: 'netease', id: String(s.id || id), title: s.name,
+          artist: (s.artists || []).map((a) => a.name).filter(Boolean).join('/') || '未知',
+          duration: Math.round((s.duration || 0) / 1000),
+          cover: httpsUrl(s.album?.picUrl || ''), hasMv: mv > 0, mvId: mv ? String(mv) : null,
+        } };
+      }
+    } catch { /* 走分享文案兜底 */ }
+  }
+  const kw = shareTitle(text);
+  if (!kw) return { ok: false, error: '无法从链接里识别网易云歌曲' };
+  const r = await searchNetease(kw, { page: 1, pageSize: 5 }, ctx);
+  return r.ok && r.songs?.length ? { ok: true, song: r.songs[0] } : { ok: false, error: '没有找到链接对应的网易云歌曲' };
+}
+
+/** 酷我分享链接/口令 → 一条可点播结果 */
+async function parseLinkKuwo(link, opts = {}, ctx = {}) {
+  const text = String(link || '');
+  const id = /(?:musicId|rid|mid)=(\d+)/.exec(text)?.[1]
+    || /play_detail\/(\d+)/.exec(text)?.[1]
+    || /\/(\d{6,})(?:\?|$)/.exec(text)?.[1] || '';
+  if (id) {
+    try {
+      const r = await fetch(`https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${id}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X)', Referer: 'https://www.kuwo.cn/' },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      const info = (await r.json().catch(() => null))?.data?.songinfo;
+      if (info?.name) {
+        return { ok: true, song: {
+          platform: 'kuwo', id: String(info.id || id), title: info.name,
+          artist: info.artist || info.artistName || '未知',
+          duration: Number(info.duration) || 0, cover: httpsUrl(info.pic || info.albumpic || ''),
+          hasMv: String(info.mkvNsig1 || '') !== '0' && !!info.mkvRid,
+          mvId: info.mkvRid && info.mkvRid !== 'MV_0' ? String(info.mkvRid).replace(/^MV_/, '') : null,
+        } };
+      }
+    } catch { /* 走分享文案兜底 */ }
+  }
+  const kw = shareTitle(text);
+  if (!kw) return { ok: false, error: '无法从链接里识别酷我歌曲' };
+  const r = await searchKuwo(kw, { page: 1, pageSize: 5 }, ctx);
+  return r.ok && r.songs?.length ? { ok: true, song: r.songs[0] } : { ok: false, error: '没有找到链接对应的酷我歌曲' };
+}
+
 module.exports = {
-  searchNetease, searchNeteaseMv, searchKuwo, hotNetease, hotKuwo,
-  resolveMvUrl, resolveNeteaseAudioUrl, resolveKuwoAudioUrl, cleanKeyword, unescapeHtml,
+  searchNetease, searchNeteaseMv, searchKuwo, hotNetease, hotKuwo, checkKuwoVip,
+  parseLinkNetease, parseLinkKuwo,
+  resolveMvUrl, resolveNeteaseAudioUrl, resolveKuwoAudioUrl, durationClose, hasVocals, biliCandidateScore, suggestedLyricOffsetMs, cleanKeyword, unescapeHtml, baseSongTitle, sameSongTitle,
 };

@@ -45,7 +45,12 @@ class PlaybackSupervisor {
 
   /** 每次状态推送都记一下播放位置，断流时用来续播。 */
   onStatus(status) {
-    if (status && status.time > 0) this.lastPosition = status.time;
+    if (!status || !(status.time > 0)) return;
+    // 只记录当前这首曲目的进度：换歌瞬间可能还会收到上一首的残余状态，
+    // 否则会把上一首的 45s 记成新歌断点，新歌唱到十几秒断流就被续播到 45s。
+    if (status.songId && this.song?.id && status.songId !== this.song.id) return;
+    if (this.recovering) return;
+    this.lastPosition = status.time;
   }
 
   /** 播放器报告异常时调用。 */

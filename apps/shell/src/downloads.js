@@ -45,6 +45,62 @@ const DEFAULT_MAX_BYTES_PER_SECOND = 512 * 1024;
 /** 缓存统计的短缓存时长：状态推送每 250ms 会问一次，不能每次都扫目录 */
 const STATS_TTL_MS = 2000;
 
+/** MPEG 音频帧头里的码率表（kbps）；下标就是帧头 bitrate_index */
+const MPEG1_L3_BITRATES = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+const MPEG2_L3_BITRATES = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+
+/**
+ * 读缓存文件的码率（kbps），读不到返回 null。
+ * MP3 直接读第一帧帧头；MP4/M4A 从 mvhd 拿时长后用文件大小反算平均码率。
+ * 只读文件头，不跑 ffmpeg —— 列表刷新是同步的，不能启动外部进程。
+ */
+function probeBitrate(full, size, cacheKey, cache) {
+  if (cache.has(cacheKey)) return cache.get(cacheKey);
+  let kbps = null;
+  let fd = null;
+  try {
+    const buf = Buffer.alloc(Math.min(256 * 1024, size));
+    fd = fs.openSync(full, 'r');
+    fs.readSync(fd, buf, 0, buf.length, 0);
+
+    // 帧头扫描只对 MP3 做：M4A/MP4 的二进制里也会偶然出现 0xff fb，误判成 80kbps 之类的假值
+    const limit = /\.mp3$/i.test(full) ? buf.length : 0;
+    for (let i = 0; i + 4 <= limit; i++) {
+      if (buf[i] !== 0xff || (buf[i + 1] & 0xe0) !== 0xe0) continue;
+      const version = (buf[i + 1] >> 3) & 3;
+      const layer = (buf[i + 1] >> 1) & 3;
+      if (version === 1 || layer !== 1) continue;   // 只认 MPEG1/2/2.5 Layer III
+      const srIdx = (buf[i + 2] >> 2) & 3;
+      const brIdx = (buf[i + 2] >> 4) & 0xf;
+      if (srIdx === 3 || brIdx === 0 || brIdx === 15) continue;
+      kbps = (version === 3 ? MPEG1_L3_BITRATES : MPEG2_L3_BITRATES)[brIdx];
+      break;
+    }
+    if (!kbps) {
+      const idx = buf.indexOf(Buffer.from('mvhd'));
+      if (idx >= 0 && idx + 36 <= buf.length) {
+        const version = buf[idx + 4];
+        let timescale = 0;
+        let duration = 0;
+        if (version === 0) {
+          timescale = buf.readUInt32BE(idx + 16);
+          duration = buf.readUInt32BE(idx + 20);
+        } else if (version === 1 && idx + 36 <= buf.length) {
+          timescale = buf.readUInt32BE(idx + 24);
+          duration = Number(buf.readBigUInt64BE(idx + 28));
+        }
+        if (timescale > 0 && duration > 0) {
+          kbps = Math.round((size * 8) / (duration / timescale) / 1000);
+        }
+      }
+    }
+  } catch { /* 读不到就显示未知 */ }
+  finally { if (fd !== null) { try { fs.closeSync(fd); } catch { /* 忽略 */ } } }
+
+  cache.set(cacheKey, kbps);
+  return kbps;
+}
+
 class DownloadManager {
   /**
    * @param {object} deps
@@ -74,6 +130,8 @@ class DownloadManager {
     /** @type {Map<string, object>} filename -> task */
     this._statsCache = null;
     this._statsCacheAt = 0;
+    /** @type {Map<string, number|null>} filename:mtimeMs -> kbps */
+    this._bitrateCache = new Map();
 
     this.tasks = new Map();
     this.queue = [];
@@ -172,7 +230,8 @@ class DownloadManager {
       try {
         const st = fs.statSync(full);
         if (!st.isFile()) continue;
-        out.push({ filename: name, bytes: st.size, mtime: st.mtimeMs, playing: name === this.currentFilename?.() });
+        const bitrate = probeBitrate(full, st.size, name + ':' + st.mtimeMs, this._bitrateCache);
+        out.push({ filename: name, bytes: st.size, mtime: st.mtimeMs, bitrate, playing: name === this.currentFilename?.() });
       } catch { /* 读不到就跳过 */ }
     }
     out.sort((a, b) => b.mtime - a.mtime);   // 最近缓存的排前面
@@ -423,4 +482,4 @@ class DownloadManager {
   }
 }
 
-module.exports = { DownloadManager, DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_BYTES_PER_SECOND };
+module.exports = { DownloadManager, probeBitrate, DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_BYTES_PER_SECOND };

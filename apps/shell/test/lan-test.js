@@ -68,7 +68,7 @@ async function get(port, path, init) {
     const r = await get(port, '/');
     assert.strictEqual(r.status, 200);
     assert.ok(r.type.includes('text/html'));
-    assert.ok(r.text.includes('<title>KTV 点歌</title>'), '页面里应有标题');
+    assert.ok(r.text.includes('<title>麦可KTV 点歌</title>'), '页面里应有标题');
     assert.ok(r.text.includes('/api/order'), '页面应调用点歌接口');
   });
 

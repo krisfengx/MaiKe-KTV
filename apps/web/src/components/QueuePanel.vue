@@ -8,7 +8,8 @@
         <button @click="clearQueue" :disabled="!queue.length">清空</button>
       </template>
       <template v-else-if="section === 'history'">
-        <button @click="clearHistory" :disabled="!history.length">清空</button>
+        <span v-if="clearNote" class="clear-note">{{ clearNote }}</span>
+        <button @click="askClearHistory" :disabled="!history.length">清空</button>
       </template>
       <template v-else-if="section === 'playlists' && !currentPlaylist">
         <button @click="newPlaylist">新建歌单</button>
@@ -105,7 +106,7 @@
               @click="$emit('favorite', h.songId)"
             ><Icon :name="isFavorite(h.songId) ? 'heart-filled' : 'heart'" :size="14" :fill="isFavorite(h.songId)" /></button>
             <button @click="orderRow(h)">点歌</button>
-            <button class="ord danger" :disabled="h.songId === currentId" :title="h.songId === currentId ? '正在播放，不能删除' : '删除本地源文件'" @click="deleteHistoryItem(h)"><Icon name="trash" :size="13" /></button>
+            <button class="ord danger" :disabled="h.songId === currentId" :title="h.songId === currentId ? '正在播放，不能删除' : '删除记录…'" @click="openDeleteDialog(h)"><Icon name="trash" :size="13" /></button>
           </span>
         </div>
       </template>
@@ -198,6 +199,42 @@
         <button class="pg" aria-label="最后一页" :disabled="page >= totalPages" @click="page = totalPages" title="最后一页"><Icon name="chevrons-right" :size="14" /></button>
     </div>
 
+    <teleport to="body">
+      <div v-if="clearDialogOpen" class="clear-mask" @mousedown.self="closeClearDialog">
+        <div class="clear-dlg" role="dialog" aria-modal="true" aria-label="清空已唱记录">
+          <div class="clear-title">清空已唱记录</div>
+          <div class="clear-desc">
+            共 {{ history.length }} 条已唱记录。是否同时删除这些歌曲的本地文件？
+            <span class="clear-sub">正在播放的歌曲文件会自动保留。</span>
+          </div>
+          <div class="clear-actions">
+            <button @click="closeClearDialog" :disabled="clearing">取消</button>
+            <button @click="clearHistoryOnly" :disabled="clearing">仅清空记录</button>
+            <button class="danger" @click="clearHistoryWithFiles" :disabled="clearing">
+              {{ clearing ? '正在清理…' : '清空并删除本地文件' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="deleteDialog" class="clear-mask" @mousedown.self="closeDeleteDialog">
+        <div class="clear-dlg" role="dialog" aria-modal="true" aria-label="删除已唱记录">
+          <div class="clear-title">删除已唱记录</div>
+          <div class="clear-desc">
+            《{{ deleteDialog.name }}》{{ deleteDialog.singer ? ' - ' + deleteDialog.singer : '' }}
+            <span class="clear-sub">仅清除记录会保留本地文件；删除本地文件时会同时清理在线缓存和对应歌词。</span>
+          </div>
+          <div class="clear-actions">
+            <button @click="closeDeleteDialog" :disabled="deleting">取消</button>
+            <button @click="deleteHistoryOnly" :disabled="deleting">仅清除记录</button>
+            <button class="danger" @click="deleteHistoryWithFiles" :disabled="deleting">
+              {{ deleting ? '正在删除…' : '清除记录并删除本地文件' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </teleport>
+
     <ContextMenu ref="menu" />
   </div>
 </template>
@@ -213,7 +250,7 @@ const props = defineProps({
   queuedIds: { type: Array, default: () => [] },
   currentId: { type: String, default: '' },
 })
-const emit = defineEmits(['order', 'playNow', 'top', 'remove', 'next', 'favorite', 'changed', 'addToPlaylist'])
+const emit = defineEmits(['order', 'playNow', 'top', 'remove', 'next', 'favorite', 'changed', 'addToPlaylist', 'modal'])
 
 // 浏览器里预览界面时的降级（Electron 里走 window.ktv）
 const bridge = window.ktv || {
@@ -229,6 +266,12 @@ const menu = ref(null)
 const queue = ref([])
 const onlineProgress = ref({})
 const history = ref([])
+const clearDialogOpen = ref(false)
+const clearing = ref(false)
+const deleteDialog = ref(null) // { h, songId, name, singer }
+const deleting = ref(false)
+const clearNote = ref('')
+let clearNoteTimer = null
 const covers = ref({})
 const favorites = ref([])
 const playlists = ref([])
@@ -391,7 +434,7 @@ function coverId(x) { return String(x?.songId || x?.id || '') }
 function coverUrl(x) { return x?.cover || covers.value[coverId(x)] || '' }
 function hideBrokenCover(e) { e.target.style.display = 'none' }
 async function loadCovers(rows) {
-  const items = (rows || []).map((x) => ({ id: coverId(x), name: x.name, singer: x.singer }))
+  const items = (rows || []).map((x) => ({ id: coverId(x), name: x.name, singer: x.singer, filename: x.filename || '' }))
     .filter((x) => x.id && x.name && !covers.value[x.id] && !String(x.id).startsWith('online:'))
   if (!items.length || !bridge.covers?.lookup) return
   try {
@@ -401,7 +444,8 @@ async function loadCovers(rows) {
 }
 
 function sourceLabel(row) {
-  const p = row?.platform
+  // 用户选的平台不等于实际音频平台（兜底换源时用 audioPlatform 标真实来源）
+  const p = row?.audioPlatform || row?.platform
   if (p === 'qq') return 'QQ'
   if (p === 'netease') return '网易'
   if (p === 'kugou') return '酷狗'
@@ -412,7 +456,7 @@ function sourceLabel(row) {
 }
 
 function sourceTitle(row) {
-  const p = row?.platform
+  const p = row?.audioPlatform || row?.platform
   if (p === 'qq') return '来源：QQ音乐'
   if (p === 'netease') return '来源：网易云音乐'
   if (p === 'kugou') return '来源：酷狗音乐'
@@ -604,7 +648,14 @@ function showMenu(event, entry, index) {
 }
 
 function showHistoryMenu(event, h) {
-  menu.value?.open(event, menuItems(h.songId), {
+  const items = menuItems(h.songId)
+  items.push({
+    action: 'delete',
+    label: '删除已唱记录…',
+    danger: true,
+    disabled: h.songId === props.currentId,
+  })
+  menu.value?.open(event, items, {
     title: `${h.name}${h.singer ? ' - ' + h.singer : ''}`,
     onPick: (a) => {
       if (a === 'playNow') playNowById(h.songId)
@@ -612,6 +663,7 @@ function showHistoryMenu(event, h) {
       else if (a === 'orderNext') orderNextRow(h)
       else if (a === 'favorite') emit('favorite', h.songId)
       else if (a === 'playlist') emit('addToPlaylist', { id: h.songId, name: h.name, singer: h.singer })
+      else if (a === 'delete') openDeleteDialog(h)
     },
   })
 }
@@ -658,30 +710,132 @@ async function clearQueue() {
   emit('changed')
 }
 
-async function clearHistory() {
-  await bridge.history.clear()
-  await refreshHistory()
+function askClearHistory() {
+  if (!history.value.length) return
+  deleteDialog.value = null
+  clearDialogOpen.value = true
 }
 
-async function deleteHistoryItem(h) {
-  if (h.songId === props.currentId) return
-  if (!window.confirm(`删除《${h.name}》并删除本地源文件？`)) return
+function closeClearDialog() {
+  if (clearing.value) return
+  clearDialogOpen.value = false
+}
+
+function showClearNote(text) {
+  clearNote.value = text
+  clearTimeout(clearNoteTimer)
+  clearNoteTimer = setTimeout(() => { clearNote.value = '' }, 5000)
+}
+
+async function clearHistoryOnly() {
+  clearing.value = true
   try {
-    // 曲库查询失败不能阻止删除已唱记录：在线歌曲本来就不在曲库里。
-    let song = null
-    try { song = await bridge.catalog?.song?.(h.songId) } catch { /* 在线/本地记录允许查不到 */ }
-    if (song?.filename) {
-      try { await bridge.cache?.removeFile?.(song.filename) } catch { /* 文件可能已删除 */ }
-    }
-    if (String(h.songId).startsWith('online:')) {
-      try { await bridge.cache?.removeOnline?.(h.songId) } catch { /* 在线缓存可能不存在 */ }
-    }
-    await bridge.history?.remove?.(h.songId)
+    await bridge.history.clear()
     await refreshHistory()
     emit('changed')
-  } catch (e) { window.alert(e.message) }
+    clearDialogOpen.value = false
+    showClearNote('已清空已唱记录，本地文件保留')
+  } catch (e) {
+    window.alert(e.message)
+  } finally { clearing.value = false }
 }
 
+/** 删除一条已唱记录对应的本地文件；正在播放的返回 false（保留文件） */
+async function removeHistoryLocalFile(h) {
+  if (h.songId === props.currentId) return false
+  if (String(h.songId || '').startsWith('online:')) {
+    try {
+      const r = await bridge.cache?.removeOnline?.(h.songId)
+      return !!r?.ok
+    } catch { return false }
+  }
+  let song = null
+  try { song = await bridge.catalog?.song?.(h.songId) } catch { /* 曲库查不到时下面兜底 */ }
+  if (song?.filename) {
+    try {
+      const r = await bridge.cache?.removeFile?.(song.filename)
+      if (r?.ok) return true
+    } catch { /* 继续尝试按路径删 */ }
+  }
+  if (song?.filePath) {
+    try {
+      const r = await bridge.library?.deleteFile?.(song.filePath)
+      return !!r?.ok
+    } catch { return false }
+  }
+  return false
+}
+
+async function clearHistoryWithFiles() {
+  clearing.value = true
+  const items = history.value.slice()
+  let deleted = 0
+  let skipped = 0
+  try {
+    for (const h of items) {
+      if (h.songId === props.currentId) { skipped += 1; continue }
+      const ok = await removeHistoryLocalFile(h)
+      if (ok) deleted += 1
+    }
+    await bridge.history.clear()
+    await refreshHistory()
+    emit('changed')
+    clearDialogOpen.value = false
+    showClearNote(`已清空 ${items.length} 条记录，删除 ${deleted} 个本地文件`
+      + (skipped ? `，保留正在播放的 ${skipped} 首` : ''))
+  } catch (e) {
+    window.alert(e.message)
+  } finally { clearing.value = false }
+}
+
+function openDeleteDialog(h) {
+  if (!h || h.songId === props.currentId) return
+  clearDialogOpen.value = false
+  deleteDialog.value = { h, songId: h.songId, name: h.name || '', singer: h.singer || '' }
+}
+
+function closeDeleteDialog() {
+  if (deleting.value) return
+  deleteDialog.value = null
+}
+
+/** 仅删除这一条已唱记录，保留本地文件/在线缓存/歌词 */
+async function deleteHistoryOnly() {
+  const d = deleteDialog.value
+  if (!d || deleting.value) return
+  deleting.value = true
+  try {
+    await bridge.history?.remove?.(d.songId)
+    await refreshHistory()
+    emit('changed')
+    deleteDialog.value = null
+    showClearNote(`已清除《${d.name}》的记录，本地文件保留`)
+  } catch (e) {
+    window.alert(e.message)
+  } finally { deleting.value = false }
+}
+
+/** 删除这一条已唱记录，并删除对应的本地文件/在线缓存/歌词 */
+async function deleteHistoryWithFiles() {
+  const d = deleteDialog.value
+  if (!d || deleting.value) return
+  deleting.value = true
+  try {
+    const removed = d.h.songId === props.currentId ? false : await removeHistoryLocalFile(d.h)
+    await bridge.history?.remove?.(d.songId)
+    await refreshHistory()
+    emit('changed')
+    deleteDialog.value = null
+    showClearNote(removed
+      ? `已清除《${d.name}》的记录，并删除本地文件`
+      : `已清除《${d.name}》的记录（未找到本地文件）`)
+  } catch (e) {
+    window.alert(e.message)
+  } finally { deleting.value = false }
+}
+
+// 任意一个确认弹窗打开时，都要隐藏原生视频窗口，否则视频会盖住弹窗
+watch(computed(() => clearDialogOpen.value || !!deleteDialog.value), (open) => emit('modal', open))
 watch(visibleRows, (rows) => { loadCovers(rows) }, { immediate: true })
 
 let timer = null
@@ -690,7 +844,7 @@ onMounted(() => {
   refreshAll()
   timer = setInterval(refreshQueue, 1500)
 })
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => { clearInterval(timer); emit('modal', false) })
 
 // 收藏列表随外部数据变化刷新
 watch(() => props.favoriteIds, () => { refreshFavorites() }, { deep: true })
@@ -813,4 +967,13 @@ defineExpose({ refreshAll, refreshQueue })
 .pager .pjump:focus { outline: 2px solid var(--focus); outline-offset: 0; background: var(--panel-2); }
 .pager .pjump::-webkit-outer-spin-button,
 .pager .pjump::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.clear-note { margin-right: 8px; font-size: 11px; color: var(--dim); }
+.clear-mask { position: fixed; inset: 0; z-index: 360; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.58); }
+.clear-dlg { width: min(440px, calc(100vw - 36px)); padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.clear-title { font-size: 16px; font-weight: 700; }
+.clear-desc { margin-top: 10px; font-size: 13px; line-height: 1.7; color: var(--text-2); }
+.clear-sub { display: block; margin-top: 4px; font-size: 12px; color: var(--dim); }
+.clear-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.clear-actions .danger { border-color: #ff7b72; color: #ff9a93; background: rgba(255,123,114,.08); }
+.clear-actions .danger:hover:not(:disabled) { background: rgba(255,123,114,.18); }
 </style>

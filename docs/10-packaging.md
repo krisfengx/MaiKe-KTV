@@ -7,8 +7,8 @@
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
-| `KTV点歌系统 Setup 0.5.3.exe` | 186.1 MB | NSIS 安装包（可选安装目录、建桌面/开始菜单快捷方式） |
-| `KTV点歌系统 0.5.3.exe` | 185.9 MB | 免安装版，双击即运行 |
+| `麦可KTV Setup 0.5.3.exe` | 186.1 MB | NSIS 安装包（可选安装目录、建桌面/开始菜单快捷方式） |
+| `麦可KTV 0.5.3.exe` | 185.9 MB | 免安装版，双击即运行 |
 | `win-unpacked/` | 530 MB | 解包目录（调试用） |
 
 ```cmd
@@ -24,7 +24,7 @@ build.cmd --dir    :: 只出解包目录（快，调试用）
 | | 开发时 | 打包后 |
 |---|---|---|
 | `runtimeRoot` 只读资源 | `<repo>/resources/runtime` | `<安装目录>/resources/runtime` |
-| `dataRoot` 可写数据 | `<repo>/resources` | `%APPDATA%/KTV点歌系统` |
+| `dataRoot` 可写数据 | `<repo>/resources` | `%APPDATA%/麦可KTV`（旧版 `KTV点歌系统` 会沿用） |
 | `appRoot` 应用代码 | 仓库根目录 | `<安装目录>/resources/app` |
 
 **为什么曲库不塞进安装包**：
@@ -136,16 +136,16 @@ wmic logicaldisk get DeviceID,DriveType,FreeSpace /format:csv
 
 ```cmd
 set KTV_DATA_DIR=E:\KTV数据
-KTV Desktop.exe
+MaiKeKTV.exe
 :: 或
-KTV Desktop.exe --data-dir=E:\KTV数据
+MaiKeKTV.exe --data-dir=E:\KTV数据
 ```
 
 设置页的「数据位置」分组会显示实际路径（数据目录 + libVLC 目录）。
 
 ### 安装目录
 
-安装包默认装在 `%LOCALAPPDATA%\Programs\KTV Desktop`（C 盘），但**安装时可以改**
+安装包默认装在 `%LOCALAPPDATA%\Programs\MaiKe-KTV`（C 盘），但**安装时可以改**
 （`allowToChangeInstallationDirectory`）。建议装到数据盘，或者直接用免安装版
 （放哪都行）。真正占空间的是曲库和缓存，它们已经自动落数据盘了。
 

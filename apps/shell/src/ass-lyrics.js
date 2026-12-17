@@ -156,7 +156,32 @@ const ROLLING_DEFAULTS = {
   slideMs: 260,
   nextColor: [150, 172, 196],
   position: 'center',   // center | bottom
+  fontScale: 1,         // MV 画面歌词字号缩放（设置页可调）
+  marginH: 60,          // 左/右对齐时离画面边缘的距离
+  // 行布局：第 0 行=当前唱的行（卡拉OK扫色），第 1 行起=后续预览行。
+  // align: left | center | right；x/y 是相对默认对齐位置的像素偏移。
+  layout: [
+    { align: 'center', x: 0, y: 0 },
+    { align: 'center', x: 0, y: 0 },
+  ],
 };
+
+/** 把设置页传进来的行布局收拾成安全结构（最多 5 行，非法值回退默认） */
+function normalizeLayout(layout) {
+  const list = Array.isArray(layout) && layout.length ? layout : ROLLING_DEFAULTS.layout;
+  const out = list.slice(0, 5).map((row) => {
+    const r = row && typeof row === 'object' ? row : {};
+    const align = r.align === 'left' || r.align === 'right' ? r.align : 'center';
+    const x = Number(r.x);
+    const y = Number(r.y);
+    return {
+      align,
+      x: Number.isFinite(x) ? Math.max(-2000, Math.min(2000, Math.round(x))) : 0,
+      y: Number.isFinite(y) ? Math.max(-1000, Math.min(1000, Math.round(y))) : 0,
+    };
+  });
+  return out.length ? out : ROLLING_DEFAULTS.layout.map((r) => ({ ...r }));
+}
 
 /** 歌词正文：清掉 ASS 控制字符（{ } \），否则会破坏标签 */
 function assEscape(text) {
@@ -192,13 +217,23 @@ function buildRollingAss(lines, opts = {}) {
   const o = withDefaults(ROLLING_DEFAULTS, opts);
   const list = (Array.isArray(lines) ? lines : []).filter(Boolean);
   const slide = Math.max(0, Math.round(o.slideMs));
-  const dy = Math.round(o.fontSize * o.lineGap);
-  // KTV 双行：当前行靠左、下一行靠右，同一水平线上。
-  const leftX = Math.round(o.playResX * 0.27);
-  const rightX = Math.round(o.playResX * 0.73);
-  const cy = o.position === 'bottom'
-    ? Math.round(o.playResY - o.marginV - 18)
+  const fontScale = Math.max(0.4, Math.min(3, Number(o.fontScale) || 1));
+  const fontPx = Math.max(18, Math.round((Number(o.fontSize) || 46) * fontScale));
+  const dy = Math.round(fontPx * (Number(o.lineGap) || 1.5));
+  const layout = normalizeLayout(o.layout);
+  const marginH = Number.isFinite(Number(o.marginH)) ? Number(o.marginH) : 60;
+  const blockH = (layout.length - 1) * dy + fontPx;
+  const baseY = o.position === 'bottom'
+    ? Math.round(o.playResY - o.marginV - blockH / 2)
     : Math.round(o.playResY / 2);
+  const alignNum = (align) => (align === 'left' ? 4 : align === 'right' ? 6 : 5);
+  const rowX = (row) => {
+    if (row.align === 'left') return Math.round(marginH + row.x);
+    if (row.align === 'right') return Math.round(o.playResX - marginH + row.x);
+    return Math.round(o.playResX / 2 + row.x);
+  };
+  // 所有行以 baseY 为块中心上下排开；每行再叠加用户设置的 y 偏移
+  const rowY = (idx) => Math.round(baseY + (idx - (layout.length - 1) / 2) * dy + layout[idx].y);
 
   const head = [
     '[Script Info]',
@@ -212,9 +247,9 @@ function buildRollingAss(lines, opts = {}) {
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour,'
       + ' Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline,'
       + ' Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: KTV,${o.fontName},${o.fontSize},${assColor(o.sungColor)},${assColor(o.unsungColor)},`
+    `Style: KTV,${o.fontName},${fontPx},${assColor(o.sungColor)},${assColor(o.unsungColor)},`
       + `${assColor(o.outlineColor)},&H80000000,-1,0,0,0,100,100,0,0,1,3,1,5,40,40,${o.marginV},1`,
-    `Style: KTVDim,${o.fontName},${Math.round(o.fontSize * 0.82)},${assColor(o.nextColor)},${assColor(o.nextColor)},`
+    `Style: KTVDim,${o.fontName},${Math.round(fontPx * 0.82)},${assColor(o.nextColor)},${assColor(o.nextColor)},`
       + `${assColor(o.outlineColor)},&H80000000,0,0,0,0,100,100,0,0,1,2,1,5,40,40,${o.marginV},1`,
     '',
     '[Events]',
@@ -222,6 +257,7 @@ function buildRollingAss(lines, opts = {}) {
   ];
 
   const ev = [];
+  const rowCount = layout.length;
   for (let i = 0; i < list.length; i++) {
     const L = list[i];
     const next = list[i + 1];
@@ -230,28 +266,44 @@ function buildRollingAss(lines, opts = {}) {
       ? Number(next.time)
       : start + (Number(L.duration) || 5000);
     const inAt = Math.max(0, start - slide);
-    // 当前行从下方滑到左侧；slide=0 时静态定位。
+    // 左一句右一句：当前行按行序号在布局行之间循环（2 行时就是 左/右/左/右…），
+    // 不再永远把当前句放在 layout[0]；下一句预览落在相邻的下一行。
+    const curRowIdx = i % rowCount;
+    const cur = layout[curRowIdx];
+    const curX = rowX(cur);
+    const curY = rowY(curRowIdx);
+    const curAn = alignNum(cur.align);
+    // 当前行从下方滑到目标行；slide=0 时静态定位。
     const enter = slide > 0
-      ? `{\\an5\\move(${leftX},${cy + dy},${leftX},${cy},0,${slide})\\fad(0,${slide})}`
-      : `{\\an5\\pos(${leftX},${cy})}`;
+      ? `{\\an${curAn}\\move(${curX},${curY + dy},${curX},${curY},0,${slide})\\fad(0,${slide})}`
+      : `{\\an${curAn}\\pos(${curX},${curY})}`;
     ev.push({
       at: inAt,
       text: `Dialogue: 0,${assTime(inAt)},${assTime(end)},KTV,,0,0,0,,` + enter + bodyOf(L, slide),
     });
-    // 下一行预览固定靠右，和当前行形成 KTV 常见的左右双行。
-    if (next) {
-      const nt = plainTextOf(next);
-      if (nt.trim()) {
-        ev.push({
-          at: start,
-          text: `Dialogue: 0,${assTime(start)},${assTime(end)},KTVDim,,0,0,0,,`
-            + `{\\an5\\pos(${rightX},${cy})}${nt}`,
-        });
-      }
+    // 后续预览行：第 r 个后续句落在 (curRowIdx + r) % rowCount 这一行，
+    // 轮到自己时正好在同一位置接替当前行，不会跳位。
+    // 预览窗口到下一条歌词开始滑入为止，避免和新的当前行在同一位置重影。
+    const nextInAt = next && Number(next.time) > start ? Math.max(inAt, Number(next.time) - slide) : end;
+    for (let r = 1; r < rowCount; r++) {
+      const P = list[i + r];
+      if (!P) continue;
+      const nt = plainTextOf(P);
+      if (!nt.trim()) continue;
+      if (nextInAt <= inAt) continue;
+      const rowIdx = (curRowIdx + r) % rowCount;
+      const row = layout[rowIdx];
+      const px = rowX(row);
+      const py = rowY(rowIdx);
+      ev.push({
+        at: inAt,
+        text: `Dialogue: 0,${assTime(inAt)},${assTime(nextInAt)},KTVDim,,0,0,0,,`
+          + `{\\an${alignNum(row.align)}\\pos(${px},${py})}${nt}`,
+      });
     }
   }
   ev.sort((a, b) => a.at - b.at);
   return head.concat(ev.map((e) => e.text)).join('\n') + '\n';
 }
 
-module.exports = { buildAss, buildRollingAss, writeAssFile, assTime, assColor, assEscape, withDefaults, DEFAULT_OPTS, ROLLING_DEFAULTS };
+module.exports = { buildAss, buildRollingAss, writeAssFile, assTime, assColor, assEscape, withDefaults, normalizeLayout, DEFAULT_OPTS, ROLLING_DEFAULTS };

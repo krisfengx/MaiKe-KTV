@@ -20,8 +20,9 @@
       <button @click="$emit('next')" :disabled="!queueLength" :title="'下一首（已点 ' + queueLength + ' 首）'">
         切歌<span v-if="level <= 1 && queueLength" class="n">{{ queueLength }}</span>
       </button>
-      <button v-if="level <= 1" @click="$emit('fullscreen')" :title="fullscreen ? '退出全屏 (F / Esc)' : '全屏 (F)'">
-        {{ fullscreen ? '退出全屏' : '全屏' }}
+      <button :disabled="!hasMedia" @click="$emit('replay')" title="重唱：从头开始播放当前歌曲">重唱</button>
+      <button @click="$emit('fullscreen')" :title="fullscreen ? '退出全屏 (F / Esc)' : '全屏 (F)'">
+        {{ fullscreen ? '退出' : '全屏' }}
       </button>
     </div>
 
@@ -48,7 +49,6 @@
         :title="vocalMode === 'accompaniment' ? '当前伴唱，点击切换原唱' : '当前原唱，点击切换伴唱'"
         @click="$emit('vocal', vocalMode === 'accompaniment' ? 'original' : 'accompaniment')"
       >{{ vocalMode === 'accompaniment' ? '伴唱' : '原唱' }}</button>
-      <button v-if="level === 0" :class="{ active: vocalMode === 'stereo' }" @click="$emit('vocal', 'stereo')" :disabled="!hasMedia || strategy === 'track'">立体声</button>
       <!-- 这个「词」切的是**画面里**的歌词（居中滚动），不是底部的 HTML 歌词条。
            底部歌词条在设置页里开关。之前切错对象，用户按了半天画面上的字还在。 -->
       <button
@@ -56,11 +56,46 @@
         @click="$emit('lyrics')"
         :title="lyricsOnVideo ? '隐藏画面里的歌词（居中滚动）' : '显示画面里的歌词（居中滚动）'"
       >词</button>
+      <select
+        class="lyric-mode-sel"
+        :value="lyricMode === 'line' ? 'line' : 'word'"
+        :disabled="!hasMedia"
+        title="歌词显示方式：逐字优先 / 逐行"
+        @change="$emit('lyricMode', $event.target.value)"
+      >
+        <option value="word">逐字</option>
+        <option value="line">逐行</option>
+      </select>
+      <div class="more-wrap">
+        <button class="more-btn" :class="{ active: moreOpen }" title="歌词偏移与更多操作"
+          @click.stop="moreOpen = !moreOpen">⋯</button>
+        <div v-if="moreOpen" class="more-pop" @click.stop>
+          <div class="more-title">歌词偏移（秒）</div>
+          <div class="more-offset">
+            <button aria-label="歌词提前 0.1 秒" :disabled="!hasMedia"
+              @pointerdown.prevent="startOffsetRepeat(-100, $event)" @pointerup="stopOffsetRepeat"
+              @pointerleave="stopOffsetRepeat" @pointercancel="stopOffsetRepeat">−</button>
+            <input class="offset-val" :class="{ on: lyricOffsetMs !== 0 }" type="text" inputmode="decimal"
+              :disabled="!hasMedia" :value="offsetLabel" @focus="$event.target.select()"
+              @change="commitOffsetInput($event)" @keydown.enter.prevent="commitOffsetInput($event)" />
+            <button aria-label="歌词延后 0.1 秒" :disabled="!hasMedia"
+              @pointerdown.prevent="startOffsetRepeat(100, $event)" @pointerup="stopOffsetRepeat"
+              @pointerleave="stopOffsetRepeat" @pointercancel="stopOffsetRepeat">＋</button>
+            <button class="text-btn" :disabled="!hasMedia || lyricOffsetMs === 0"
+              @click="$emit('offsetReset')">归零</button>
+          </div>
+          <div class="more-grid">
+            <button :disabled="!hasMedia || strategy === 'track'" title="左右声道分别是原唱/伴奏的片源才用得到：两声道一起播放。普通在线音源用不到"
+              @click="$emit('vocal', 'stereo'); moreOpen = false">立体声</button>
+            <button :disabled="!hasMedia" @click="$emit('importLyrics'); moreOpen = false">导入歌词</button>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <div v-if="pitchSupported && level <= 2" class="pitch" :title="pitchText">
+    <div v-if="pitchSupported" class="pitch" :title="pitchText">
       <button aria-label="降半音" @click="$emit('pitchStep', -1)" :disabled="!hasMedia || pitch <= -6" title="降半音（[）">♭</button>
-      <button class="pitch-val" :class="{ on: pitch !== 0 }" :disabled="!hasMedia || pitch === 0"
+      <button class="pitch-val" :class="{ on: pitch !== 0 }" :disabled="!hasMedia"
         @click="$emit('pitch', 0)" :title="pitch === 0 ? '当前原调' : '点击还原原调（\\）'">{{ pitchLabel }}</button>
       <button aria-label="升半音" @click="$emit('pitchStep', 1)" :disabled="!hasMedia || pitch >= 6" title="升半音（]）">♯</button>
     </div>
@@ -97,10 +132,12 @@ const props = defineProps({
   fullscreen: { type: Boolean, default: false },
   showLyrics: { type: Boolean, default: true },
   lyricsOnVideo: { type: Boolean, default: true },
+  lyricMode: { type: String, default: 'auto' },
+  lyricOffsetMs: { type: Number, default: 0 },
   pitch: { type: Number, default: 0 },
   pitchSupported: { type: Boolean, default: false },
 })
-const emit = defineEmits(['toggle', 'next', 'fullscreen', 'seek', 'seekRelative', 'volume', 'vocal', 'lyrics', 'pitch', 'pitchStep'])
+const emit = defineEmits(['toggle', 'next', 'fullscreen', 'seek', 'seekRelative', 'volume', 'vocal', 'lyrics', 'lyricMode', 'importLyrics', 'replay', 'pitch', 'pitchStep', 'offsetStep', 'offsetSet', 'offsetReset'])
 
 /**
  * 响应式分级：控制条不能换行（换行会顶高左栏、挤占画面），
@@ -127,13 +164,21 @@ const width = ref(1200)
 const level = computed(() => (width.value >= 950 ? 0 : width.value >= 730 ? 1 : width.value >= 570 ? 2 : 3))
 
 let ro = null
+function onDocClick(e) {
+  if (moreOpen.value && root.value && !root.value.contains(e.target)) moreOpen.value = false
+}
 onMounted(() => {
   ro = new ResizeObserver((entries) => {
     for (const e of entries) width.value = e.contentRect.width
   })
   if (root.value) ro.observe(root.value)
+  document.addEventListener('click', onDocClick)
 })
-onBeforeUnmount(() => ro?.disconnect())
+onBeforeUnmount(() => {
+  ro?.disconnect()
+  document.removeEventListener('click', onDocClick)
+  stopOffsetRepeat()
+})
 
 const statusText = computed(() => {
   if (!props.hasMedia) return '空闲'
@@ -144,6 +189,35 @@ const statusText = computed(() => {
 const strategyLabel = computed(() => (props.strategy === 'track' ? '音轨型' : '声道型'))
 
 /** 变调显示：0 显示"原调"，其余带正负号 */
+const offsetLabel = computed(() => {
+  const v = (Number(props.lyricOffsetMs) || 0) / 1000
+  return `${v > 0 ? '+' : ''}${v.toFixed(1)}`
+})
+const offsetText = computed(() => '本首歌词偏移（秒）：可直接输入；长按 ± 连调；正数=歌词延后')
+const moreOpen = ref(false)
+let offsetDelayTimer = null
+let offsetRepeatTimer = null
+function stopOffsetRepeat() {
+  if (offsetDelayTimer) clearTimeout(offsetDelayTimer)
+  if (offsetRepeatTimer) clearInterval(offsetRepeatTimer)
+  offsetDelayTimer = null
+  offsetRepeatTimer = null
+}
+function startOffsetRepeat(delta) {
+  stopOffsetRepeat()
+  emit('offsetStep', delta)
+  offsetDelayTimer = setTimeout(() => {
+    offsetRepeatTimer = setInterval(() => emit('offsetStep', delta), 80)
+  }, 320)
+}
+function commitOffsetInput(e) {
+  const raw = String(e.target.value || '').trim().replace(/s$/i, '')
+  const v = Number(raw)
+  if (!Number.isFinite(v)) { e.target.value = offsetLabel.value; return }
+  const ms = Math.max(-10000, Math.min(10000, Math.round(v * 1000)))
+  e.target.value = `${ms > 0 ? '+' : ''}${(ms / 1000).toFixed(1)}`
+  emit('offsetSet', ms)
+}
 const pitchLabel = computed(() => (props.pitch === 0 ? '原调' : (props.pitch > 0 ? '+' : '') + props.pitch))
 const pitchText = computed(() => props.pitch === 0
   ? '变调：当前原调（♭− 降半音 / ♯+ 升半音）'
@@ -170,7 +244,7 @@ function fmt(ms) {
   display: grid; align-items: center; gap: 11px;
   grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr) auto auto auto auto;
   grid-template-areas: "now progress transport vocal pitch volume";
-  padding: 9px 12px;
+  padding: 9px 10px;
   background: linear-gradient(180deg,
     color-mix(in srgb, var(--panel) 96%, var(--panel-3)),
     var(--panel));
@@ -199,10 +273,10 @@ function fmt(ms) {
   row-gap: 8px; column-gap: 7px;
 }
 .controls.w3 {
-  grid-template-columns: auto auto auto;
+  grid-template-columns: auto auto auto auto;
   grid-template-areas:
-    "progress progress progress"
-    "transport vocal volume";
+    "progress progress progress progress"
+    "transport vocal pitch volume";
   row-gap: 8px; column-gap: 7px;
 }
 .progress { width: 100%; }
@@ -219,9 +293,9 @@ function fmt(ms) {
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line-2); }
 .dot.on { background: var(--focus); box-shadow: 0 0 6px var(--focus); }
 
-.transport { display: flex; gap: 6px; flex: 0 0 auto; }
-.transport button { padding: 9px 12px; font-size: 13px; white-space: nowrap; }
-.transport .big { padding: 9px 20px; font-size: 15px; }
+.transport { display: flex; gap: 5px; flex: 0 0 auto; flex-wrap: nowrap; }
+.transport button { padding: 9px 10px; font-size: 13px; white-space: nowrap; flex: 0 0 auto; }
+.transport .big { padding: 9px 16px; font-size: 15px; }
 .transport .n { font-size: 11px; opacity: .75; margin-left: 3px; }
 
 .progress { flex: 3 1 140px; min-width: 110px; display: flex; align-items: center; gap: 8px; }
@@ -241,14 +315,38 @@ function fmt(ms) {
 .w1 .volume .vol, .w2 .volume .vol, .w3 .volume .vol { width: 56px; }
 .w1 .volume .vol-icon, .w2 .volume .vol-icon, .w3 .volume .vol-icon { font-size: 12px; }
 
-.vocal { display: flex; gap: 4px; flex: 0 0 auto; padding-left: 10px; border-left: 1px solid var(--line); }
-.vocal button { padding: 7px 10px; font-size: 12px; }
+.vocal { display: flex; gap: 3px; flex: 0 0 auto; flex-wrap: nowrap; padding-left: 8px; border-left: 1px solid var(--line); }
+.vocal button { padding: 7px 7px; font-size: 12px; white-space: nowrap; flex: 0 0 auto; }
+.vocal .lyric-mode-sel { padding: 6px 4px; font-size: 12px; flex: 0 0 auto; white-space: nowrap; border: 1px solid var(--line); border-radius: 8px; background: var(--btn); color: var(--text); outline: none; }
+.vocal .lyric-mode-sel:focus { border-color: var(--focus); }
+.more-wrap { position: relative; flex: 0 0 auto; }
+.more-btn { padding: 6px 8px; font-size: 14px; line-height: 1; flex: 0 0 auto; }
+.more-btn.active { color: var(--gold); }
+/* 弹层挂在状态栏的 ⋯ 按钮上：结构属于状态栏，视觉上从按钮上方弹出 */
+.more-pop {
+  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 80;
+  min-width: 244px; padding: 9px; border: 1px solid var(--line-2); border-radius: 10px;
+  background: var(--panel-3); box-shadow: 0 12px 30px rgba(0,0,0,.35);
+}
+.more-title { font-size: 11px; color: var(--dim); margin-bottom: 6px; }
+.more-offset { display: flex; align-items: center; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.more-offset button { padding: 6px 7px; font-size: 12px; }
+.more-offset .offset-val { width: 48px; padding: 6px 2px; font-size: 12px; text-align: center; border: 1px solid var(--line); border-radius: 8px; background: var(--btn); color: var(--dim); font-variant-numeric: tabular-nums; outline: none; }
+.more-offset .offset-val:focus { border-color: var(--focus); color: var(--text); }
+.more-offset .offset-val.on { color: var(--gold); font-weight: 600; }
+.more-offset .text-btn { color: var(--dim); }
+.more-offset .text-btn:disabled { opacity: .45; }
+.more-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+.more-grid button { padding: 7px 5px; font-size: 12px; white-space: nowrap; }
+.more-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--dim); }
+.more-row select { flex: 1; max-width: 110px; padding: 6px 5px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--btn); color: var(--text); outline: none; }
+.w2 .pitch .pitch-val, .w3 .pitch .pitch-val { min-width: 34px; }
 .vocal button:disabled { background: var(--btn); border-color: var(--line); color: var(--dim); }
 
-.pitch { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; padding-left: 9px; border-left: 1px solid var(--line); }
-.pitch button { padding: 7px 7px; font-size: 12px; white-space: nowrap; }
+.pitch { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; flex-wrap: nowrap; padding-left: 7px; border-left: 1px solid var(--line); }
+.pitch button { padding: 7px 6px; font-size: 12px; white-space: nowrap; flex: 0 0 auto; }
 .pitch .pitch-val {
-  min-width: 36px; text-align: center; font-size: 12px; color: var(--dim);
+  min-width: 42px; text-align: center; font-size: 12px; color: var(--text);
   font-variant-numeric: tabular-nums; cursor: pointer;
 }
 .pitch .pitch-val.on { color: var(--gold); font-weight: 600; }

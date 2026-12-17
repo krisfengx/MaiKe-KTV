@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert');
-const p = require('E:/project/ktv-desktop/packages/ktv-api/src/providers/online-search.js');
+const p = require('../src/providers/online-search.js');
 let pass = 0, fail = 0;
 async function t(name, fn) {
   try { await fn(); console.log('  [PASS] ' + name); pass++; }
@@ -9,6 +9,102 @@ async function t(name, fn) {
 (async () => {
   console.log('');
   console.log('在线搜索：封面与 MV 专用搜索（联网）');
+  await t('B站清晰度设置映射到 qn，默认 1080P', async () => {
+    const bili = require('../src/providers/platforms/bilibili');
+    assert.strictEqual(bili.qnForQuality('1080'), 116);
+    assert.strictEqual(bili.qnForQuality('1080h'), 127);
+    assert.strictEqual(bili.qnForQuality('2160'), 120);
+    assert.strictEqual(bili.qnForQuality('auto'), 120);
+    const streams = [
+      { id: 30216, bandwidth: 46413, baseUrl: 'a' },
+      { id: 30280, bandwidth: 185707, baseUrl: 'b' },
+      { id: 30251, bandwidth: 900000, baseUrl: 'hires' },
+      { id: 30250, bandwidth: 500000, baseUrl: 'dolby' },
+    ];
+    assert.strictEqual(bili.pickBiliAudio(streams, true).baseUrl, 'hires');
+    assert.strictEqual(bili.pickBiliAudio(streams, false).baseUrl, 'b');
+    assert.strictEqual(bili.pickBiliAudio(streams.filter((x) => x.id !== 30251), true).baseUrl, 'dolby');
+    const dashAudio = bili.collectBiliAudio({
+      audio: [{ id: 30280, bandwidth: 185707, baseUrl: 'std' }],
+      flac: { display: true, audio: { id: 30251, baseUrl: 'flac' } },
+      dolby: { type: 0, audio: null },
+    });
+    assert.strictEqual(bili.pickBiliAudio(dashAudio, true).baseUrl, 'flac');
+    assert.strictEqual(bili.pickBiliAudio(dashAudio, false).baseUrl, 'std');
+    const videos = [
+      { id: 64, height: 720, codecs: 'avc1', baseUrl: '720' },
+      { id: 116, height: 1080, codecs: 'hev1', baseUrl: '1080h' },
+      { id: 116, height: 1080, codecs: 'avc1', baseUrl: '1080a' },
+      { id: 120, height: 2160, codecs: 'hev1', baseUrl: '4k' },
+    ];
+    assert.strictEqual(bili.pickBiliVideo(videos, 116).baseUrl, '1080a');
+    assert.strictEqual(bili.pickBiliVideo(videos, 120).baseUrl, '4k');
+    assert.strictEqual(bili.pickBiliVideo(videos, 64).baseUrl, '720');
+    assert.strictEqual(bili.qnForQuality('720'), 64);
+    assert.strictEqual(bili.qnForQuality(undefined), 116);
+  });
+  await t('B站候选优先高品质版本', async () => {
+    const hi = p.biliCandidateScore('王力宏《爱错》Hi-res 无损', 241, 238);
+    const normal = p.biliCandidateScore('爱错 王力宏', 238, 238);
+    const live = p.biliCandidateScore('爱错 王力宏 现场演唱会', 239, 238);
+    assert.ok(hi > normal && normal > live);
+    assert.ok(p.biliCandidateScore('无损版', 243, 238) > p.biliCandidateScore('普通版', 238, 238));
+    // NFKC：数学粗体 𝐇𝐢-𝐑𝐞𝐬 也要算 Hi-res
+    assert.ok(p.biliCandidateScore('【𝐇𝐢-𝐑𝐞𝐬无损音质】', 239, 238) > p.biliCandidateScore('普通版', 238, 238));
+    // 扩充的高品质关键词：杜比 / Master / HIFI / Studio / 发烧级 都按 +100 处理
+    for (const kw of ['杜比全景声', 'Dolby Atmos', '母带 Master', 'HIFI 高保真', '录音棚 Studio Quality', '发烧级']) {
+      assert.ok(p.biliCandidateScore(kw, 238, 238) > p.biliCandidateScore('普通版', 238, 238), kw);
+    }
+  });
+  await t('不自动推算歌词偏移，完全交给用户手动调', async () => {
+    assert.strictEqual(p.suggestedLyricOffsetMs(3, '百万豪装录音棚大声听 Hi-res'), 0);
+    assert.strictEqual(p.suggestedLyricOffsetMs(3, '王力宏温州演唱会'), 0);
+    assert.strictEqual(p.suggestedLyricOffsetMs(-2, '王力宏《爱错》Hi-res'), 0);
+  });
+  await t('B站兜底会跳过伴奏/纯音乐版本', async () => {
+    assert.strictEqual(p.hasVocals('爱错-王力宏 高质量和声伴奏'), false);
+    assert.strictEqual(p.hasVocals('王力宏《爱错》百万豪装录音棚大声听【Hi-res】'), true);
+  });
+  await t('兜底音源时长不一致会被拒绝', async () => {
+    assert.strictEqual(p.durationClose(246, 246.9), true);
+    assert.strictEqual(p.durationClose(231, 246.9), false);
+    assert.strictEqual(p.durationClose(0, 246.9), true);
+  });
+  await t('高码率偏好让网易云请求 exhigh', async () => {
+    const orig = global.fetch;
+    let requested = '';
+    global.fetch = async (u) => {
+      requested = String(u);
+      return { ok: true, json: async () => ({ code: 200, data: [{ url: 'https://example.com/a.mp3', br: 320000 }] }) };
+    };
+    try {
+      const r = await p.resolveNeteaseAudioUrl('123', {}, { cookie: 'MUSIC_U=fake', preferHighBitrate: true });
+      assert.strictEqual(r.ok, true);
+      assert.ok(requested.includes('level=exhigh'), requested);
+    } finally { global.fetch = orig; }
+  });
+  await t('高码率拿不到时自动回退标准音质', async () => {
+    const orig = global.fetch;
+    const urls = [];
+    let call = 0;
+    global.fetch = async (u) => {
+      urls.push(String(u));
+      call += 1;
+      return {
+        ok: true,
+        json: async () => call === 1
+          ? { code: 200, data: [{ code: 404 }] }
+          : { code: 200, data: [{ url: 'https://example.com/a.mp3', br: 128000 }] },
+      };
+    };
+    try {
+      const r = await p.resolveNeteaseAudioUrl('123', {}, { cookie: 'MUSIC_U=fake', preferHighBitrate: true });
+      assert.strictEqual(r.ok, true);
+      assert.ok(urls[0].includes('level=exhigh'), urls[0]);
+      assert.ok(urls[1].includes('level=standard'), urls[1]);
+      assert.strictEqual(r.quality, 128);
+    } finally { global.fetch = orig; }
+  });
   let songRes = null, mvRes = null;
   // 先探一次：没网就整体跳过，别让 npm test 在离线环境下变红
   songRes = await p.searchNetease('海阔天空', { pageSize: 5 });

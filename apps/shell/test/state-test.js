@@ -101,9 +101,19 @@ function main() {
   check('删除自建歌单', st.deletePlaylist('周末嗨歌') === true);
 
   // ── 设置 ──
-  check('默认设置', st.getSettings().autoPlayNext === true && st.getSettings().volume === 100);
-  st.updateSettings({ volume: 66, defaultVocalMode: 'accompaniment' });
-  check('更新设置', st.getSettings().volume === 66 && st.getSettings().defaultVocalMode === 'accompaniment');
+  check('默认设置', st.getSettings().autoPlayNext === true && st.getSettings().volume === 100
+    && st.getSettings().cacheAudio === true && st.getSettings().cacheVideo === true
+    && st.getSettings().cacheAudioDefault === true && st.getSettings().cacheVideoDefault === true
+    && Array.isArray(st.getSettings().mvLyricLayoutDefault) && st.getSettings().mvLyricLayoutDefault.length === 2);
+  st.updateSettings({ volume: 66, defaultVocalMode: 'accompaniment', cacheAudio: false, cacheVideo: true,
+    cacheAudioDefault: false, cacheVideoDefault: true });
+  check('更新设置', st.getSettings().volume === 66 && st.getSettings().defaultVocalMode === 'accompaniment'
+    && st.getSettings().cacheAudio === false && st.getSettings().cacheVideo === true
+    && st.getSettings().cacheAudioDefault === false && st.getSettings().cacheVideoDefault === true);
+  st.updateSettings({ mvLyricLayoutDefault: [{ align: 'left', x: 10, y: 0 }, { align: 'right', x: -10, y: 5 }] });
+  check('保存 MV 行布局默认值', st.getSettings().mvLyricLayoutDefault[0].align === 'left'
+    && st.getSettings().mvLyricLayoutDefault[1].align === 'right'
+    && st.getSettings().mvLyricLayoutDefault[1].y === 5);
 
   // ── 持久化 ──
   st.flush();

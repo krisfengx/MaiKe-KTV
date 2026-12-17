@@ -545,7 +545,19 @@ class MpvPlayer extends EventEmitter {
    * 而 ASS 字幕天生支持 \k 卡拉OK标签。详见 docs/19-word-lyrics.md。
    */
   async setSubtitleFile(file) {
-    this._subFile = file || null;
+    const next = file || null;
+    // 等上一次挂载收尾，避免并发时 _applySubtitle 直接返回旧任务导致新样式没挂上
+    if (this._subApplying) {
+      try { await this._subApplying; } catch { /* 忽略 */ }
+    }
+    // 同一个 ASS 路径的内容可能刚被重新生成（改字号/布局/颜色/滚动），
+    // mpv 不会自动重读已经挂着的同路径字幕；换路径时旧字幕也必须先摘掉，
+    // 否则 _applySubtitleNow 看到 _subId 还在就直接跳过，新字幕挂不上。
+    if (next && this._subId != null && this.ipc) {
+      try { await this.ipc.send(['sub-remove', this._subId]); } catch { /* 已经被 mpv 清掉 */ }
+      this._subId = null;
+    }
+    this._subFile = next;
     await this._applySubtitle();
   }
 

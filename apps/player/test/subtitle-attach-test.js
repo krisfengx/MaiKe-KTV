@@ -90,7 +90,21 @@ async function main() {
   t('换片源（原唱<->伴唱）后字幕自动重新挂上', afterReload,
     'subs=' + JSON.stringify(player.getSubtitleTracks()));
 
-  // ③ 关掉歌词要真的摘掉
+  // ③ 同一个 ASS 路径内容重新生成后（改字号/布局/颜色），必须摘掉旧字幕再重挂，
+  //    否则 mpv 认为"同一条已挂着"直接跳过，设置改了画面不变。
+  if (player.ipc) {
+    const origSend = player.ipc.send.bind(player.ipc);
+    const calls = [];
+    player.ipc.send = async (args) => { calls.push(args[0]); return origSend(args); };
+    await player.setSubtitleFile(ass);
+    player.ipc.send = origSend;
+    const reattached = await waitSub(player, true);
+    t('同一路径字幕重新生成后会强制重挂（sub-remove + sub-add）',
+      reattached && calls.includes('sub-remove') && calls.includes('sub-add'),
+      'calls=' + calls.join(','));
+  }
+
+  // ④ 关掉歌词要真的摘掉
   await player.setSubtitleFile(null);
   const removed = await waitSub(player, false);
   t('setSubtitleFile(null) 能摘掉字幕', removed,

@@ -61,6 +61,18 @@
             <p class="hint">网络不稳导致卡顿时调大；调大后起播会稍慢。</p>
 
             <div class="row">
+              <label>优先高码率</label>
+              <div class="seg">
+                <button :class="{ on: !s.preferHighBitrate }" @click="set('preferHighBitrate', false)">关闭</button>
+                <button :class="{ on: s.preferHighBitrate }" @click="set('preferHighBitrate', true)">开启</button>
+              </div>
+            </div>
+            <p class="hint">
+              开启后解析在线音源时优先请求高码率版本（网易云「极高」、QQ 320k MP3、酷我 320k），缓存下来的是更高质量的文件。
+              部分平台不提供码率选择；实际音质/码率会显示在播放栏的来源悬停提示里。
+            </p>
+
+            <div class="row">
               <label>MV 清晰度</label>
               <div class="seg">
                 <button :class="{ on: s.onlineMvQuality === 'auto' }" @click="set('onlineMvQuality', 'auto')">自动</button>
@@ -69,7 +81,7 @@
                 <button :class="{ on: s.onlineMvQuality === '480' }" @click="set('onlineMvQuality', '480')">480P</button>
               </div>
             </div>
-            <p class="hint">优先选择指定清晰度；源站没有该档位时自动选最接近的一档。QQ MV 会从 HLS 清单中选择。</p>
+            <p class="hint small" title="只对各大平台的 MV 模式生效，音频/搜歌模式不受影响；自动=请求源站最高可用档，指定档位没有时选最接近的一档。B站 4K / 1080P+ / Hi-Res 在「平台账号 → 哔哩哔哩」里单独设置。">只对各大平台的 MV 模式生效，音频/搜歌模式不受影响；自动=请求源站最高可用档，指定档位没有时选最接近的一档。B站 4K / 1080P+ / Hi-Res 在「平台账号 → 哔哩哔哩」里单独设置。</p>
 
             <div class="row">
               <label>流畅模式</label>
@@ -95,6 +107,196 @@
                 <button :class="{ on: s.defaultVocalMode === 'original' }" @click="set('defaultVocalMode', 'original')">原唱</button>
                 <button :class="{ on: s.defaultVocalMode === 'accompaniment' }" @click="set('defaultVocalMode', 'accompaniment')">伴唱</button>
               </div>
+            </div>
+
+            <h3>歌词调色</h3>
+            <div class="row">
+              <label>当前行颜色</label>
+              <div class="seg colors">
+                <button v-for="c in LYRIC_PRESETS" :key="c.color" class="swatch"
+                  :class="{ on: String(s.lyricColor || '').toLowerCase() === c.color }"
+                  :style="{ background: c.color }" :title="c.name"
+                  @click="set('lyricColor', c.color)"></button>
+                <input type="color" :value="s.lyricColor || '#27cca4'" title="调色板：自定义当前行颜色"
+                  @change="set('lyricColor', $event.target.value)" />
+              </div>
+            </div>
+            <div class="row">
+              <label>下一行颜色</label>
+              <div class="seg colors">
+                <button v-for="c in LYRIC_PRESETS" :key="c.color" class="swatch"
+                  :class="{ on: String(s.lyricNextColor || '').toLowerCase() === c.color }"
+                  :style="{ background: c.color }" :title="c.name"
+                  @click="set('lyricNextColor', c.color)"></button>
+                <input type="color" :value="s.lyricNextColor || '#96acce'" title="调色板：自定义下一行颜色"
+                  @change="set('lyricNextColor', $event.target.value)" />
+              </div>
+            </div>
+            <p class="hint">七种预设色 + 调色板自选。同时作用于底部歌词条、音频唱片分栏和 MV 画面字幕，改完立即生效。</p>
+
+            <div class="row">
+              <label>歌词显示</label>
+              <div class="seg">
+                <button :class="{ on: s.lyricsOnVideo }" @click="set('lyricsOnVideo', !s.lyricsOnVideo)">画面内</button>
+                <button :class="{ on: s.showLyrics }" @click="set('showLyrics', !s.showLyrics)">底部条</button>
+                <button :class="{ on: !s.lyricsOnVideo && !s.showLyrics }"
+                  @click="setBothLyricsOff">都关</button>
+              </div>
+            </div>
+            <div class="row">
+              <label>歌词模式</label>
+              <div class="seg">
+                <button :class="{ on: !s.lyricMode || s.lyricMode === 'auto' }" @click="set('lyricMode', 'auto')">自动（推荐）</button>
+                <button :class="{ on: s.lyricMode === 'word' }" @click="set('lyricMode', 'word')">逐字</button>
+                <button :class="{ on: s.lyricMode === 'line' }" @click="set('lyricMode', 'line')">逐行</button>
+              </div>
+            </div>
+            <p class="hint">自动：有逐字用逐字，没有就退回逐行。强制逐字时若该平台没有逐字数据，仍会退回逐行。</p>
+            <p class="hint">
+              两个是<b>独立开关</b>，可以只开一个、都开、都关。
+              <b>默认只开「画面内」</b>——MV 往往自带歌词，底下再叠一条会重复。
+              画面内是让播放器自己把歌词渲染进视频（视频是原生窗口，网页元素叠不上去）。
+            </p>
+
+            <h3>搜歌歌词与唱片画面</h3>
+            <div class="row">
+              <label>搜歌歌词字号</label>
+              <div class="slider-wrap">
+                <input type="range" min="0.7" max="1.6" step="0.05"
+                  :value="s.lyricFontScale || 1"
+                  @input="s.lyricFontScale = Number($event.target.value)"
+                  @change="set('lyricFontScale', Number($event.target.value))" />
+                <span class="val">{{ Math.round((s.lyricFontScale || 1) * 100) }}%</span>
+              </div>
+            </div>
+            <div class="row">
+              <label>唱片大小</label>
+              <div class="slider-wrap">
+                <input type="range" min="0.6" max="1.6" step="0.05"
+                  :value="s.vinylScale || 1"
+                  @input="s.vinylScale = Number($event.target.value)"
+                  @change="set('vinylScale', Number($event.target.value))" />
+                <span class="val">{{ Math.round((s.vinylScale || 1) * 100) }}%</span>
+              </div>
+            </div>
+            <div class="row">
+              <label>背景模糊</label>
+              <div class="slider-wrap">
+                <input type="range" min="0" max="80" step="1"
+                  :value="s.audioBgBlur ?? 42"
+                  @input="s.audioBgBlur = Number($event.target.value)"
+                  @change="set('audioBgBlur', Number($event.target.value))" />
+                <span class="val">{{ s.audioBgBlur ?? 42 }}px</span>
+              </div>
+            </div>
+            <div class="row">
+              <label>背景透明度</label>
+              <div class="slider-wrap">
+                <input type="range" min="20" max="100" step="1"
+                  :value="Math.round((s.audioBgOpacity ?? 1) * 100)"
+                  @input="s.audioBgOpacity = Number($event.target.value) / 100"
+                  @change="set('audioBgOpacity', Number($event.target.value) / 100)" />
+                <span class="val">{{ Math.round((s.audioBgOpacity ?? 1) * 100) }}%</span>
+              </div>
+            </div>
+            <p class="hint">仅影响搜歌/音频播放（非 MV）的唱片分栏：字号、唱片封面大小、封面毛玻璃模糊度和背景透明度，拖动即时生效。</p>
+
+            <h3>歌词时间校准</h3>
+            <div class="row">
+              <label>歌词偏移</label>
+              <div class="seg">
+                <button :class="{ on: offsetScope === 'global' }" @click="setOffsetScope('global')">全局</button>
+                <button :class="{ on: offsetScope === 'song' }" :disabled="!currentSongId" @click="setOffsetScope('song')">仅本首</button>
+              </div>
+              <input type="range" min="-10000" max="10000" step="100" :value="currentLyricOffset"
+                @change="setLyricOffset(Number($event.target.value))" />
+              <span class="val">{{ currentLyricOffset > 0 ? '+' : '' }}{{ (currentLyricOffset / 1000).toFixed(1) }} 秒</span>
+              <button v-if="offsetScope === 'song' && currentSongId" @click="clearSongOffset">清除本首</button>
+            </div>
+            <p class="hint">
+              对 <b>MV 和音频歌词都生效</b>：同时作用于画面内歌词、底部歌词条和 ASS 字幕。
+              同一首歌在不同平台兜底后版本可能不同，偏移要单独调。「仅本首」按当前歌曲记住偏移，不影响其他歌；「全局」作为默认值。
+              正在播放标题旁会显示兜底音源与搜索条目的<b>时长差</b>；仅当音源明显更长且不是现场版时会自动延后歌词，其余情况只提示、不猜方向。手动设置优先级更高；点「清除本首」可恢复自动值。
+            </p>
+
+            <h3>MV 画面歌词</h3>
+            <div class="row">
+              <label>MV 歌词字号</label>
+              <div class="slider-wrap">
+                <input type="range" min="0.6" max="2" step="0.05"
+                  :value="s.mvLyricFontScale || 1"
+                  @input="s.mvLyricFontScale = Number($event.target.value)"
+                  @change="set('mvLyricFontScale', Number($event.target.value))" />
+                <span class="val">{{ Math.round((s.mvLyricFontScale || 1) * 100) }}%</span>
+              </div>
+            </div>
+            <div class="row">
+              <label>画面位置</label>
+              <div class="seg">
+                <button :class="{ on: s.lyricsPos === 'bottom' }" @click="set('lyricsPos', 'bottom')">画面底部</button>
+                <button :class="{ on: s.lyricsPos === 'center' }" @click="set('lyricsPos', 'center')">屏幕正中</button>
+              </div>
+            </div>
+            <div class="row">
+              <label>滚动特效</label>
+              <div class="seg">
+                <button :class="{ on: s.lyricsScroll !== false }" @click="set('lyricsScroll', true)">开</button>
+                <button :class="{ on: s.lyricsScroll === false }" @click="set('lyricsScroll', false)">关</button>
+              </div>
+            </div>
+            <div class="mv-layout-editor">
+              <div class="mv-layout-head">
+                <span class="mv-layout-title">行布局</span>
+                <span class="mv-layout-tip">第 1 行是当前唱的行，其余行依次显示后续歌词</span>
+              </div>
+              <div class="mv-layout-body">
+                <div class="mv-layout-preview"
+                  :style="{ '--lyric-color': s.lyricColor || '#27cca4', '--lyric-next': s.lyricNextColor || '#96acce' }">
+                  <div v-for="(row, i) in mvRows" :key="i" class="mv-preview-row"
+                    :style="mvPreviewStyle(row, i)">
+                    {{ i === 0 ? '当前歌词正在唱' : (i === 1 ? '下一句歌词预览' : '后续歌词 ' + (i + 1)) }}
+                  </div>
+                </div>
+                <div class="mv-layout-rows">
+                  <div v-for="(row, i) in mvRows" :key="i" class="mv-layout-row">
+                    <span class="mv-row-label">{{ i === 0 ? '当前行' : '第 ' + (i + 1) + ' 行' }}</span>
+                    <div class="seg mv-align">
+                      <button :class="{ on: row.align === 'left' }" @click="setMvRow(i, { align: 'left' })" title="左对齐">左</button>
+                      <button :class="{ on: row.align === 'center' }" @click="setMvRow(i, { align: 'center' })" title="居中">中</button>
+                      <button :class="{ on: row.align === 'right' }" @click="setMvRow(i, { align: 'right' })" title="右对齐">右</button>
+                    </div>
+                    <label class="mv-off">X<input type="number" step="10" :value="mvOffsetValue(i, 'x', row.x)"
+                      title="可直接键盘输入，回车或失焦生效"
+                      @focus="$event.target.select()"
+                      @input="onMvOffsetInput(i, 'x', $event.target.value)"
+                      @change="onMvOffsetChange(i, 'x', $event)"
+                      @keydown.enter.prevent="commitMvOffset(i, 'x', $event)" /><span>px</span></label>
+                    <label class="mv-off">Y<input type="number" step="10" :value="mvOffsetValue(i, 'y', row.y)"
+                      title="可直接键盘输入，回车或失焦生效"
+                      @focus="$event.target.select()"
+                      @input="onMvOffsetInput(i, 'y', $event.target.value)"
+                      @change="onMvOffsetChange(i, 'y', $event)"
+                      @keydown.enter.prevent="commitMvOffset(i, 'y', $event)" /><span>px</span></label>
+                    <button class="mv-del" :disabled="mvRows.length <= 1" @click="removeMvRow(i)" title="删除这一行">×</button>
+                  </div>
+                  <button class="mv-add" :disabled="mvRows.length >= 5" @click="addMvRow">添加一行</button>
+                </div>
+              </div>
+            </div>
+            <p class="hint">
+              MV 画面歌词单独设置：字号、位置、滚动和行布局只影响 MV 字幕；颜色与搜歌模式共用上面的「歌词调色」。
+              每行可单独选择左/中/右对齐，并填写 X / Y 像素偏移微调位置。
+            </p>
+            <div class="row">
+              <label>默认行布局</label>
+              <span class="val wide">{{ mvLayoutDefaultText }}</span>
+              <button @click="setMvLayoutAsDefault">将当前设为默认</button>
+              <button @click="restoreMvLayoutDefault">恢复默认</button>
+            </div>
+            <p class="hint">「将当前设为默认」会记住当前的行数、对齐和 X/Y 偏移；以后点「恢复默认」回到这套默认布局。</p>
+            <div class="reset-row">
+              <button class="reset-btn" @click="resetPlaybackDefaults">恢复默认</button>
+              <span class="hint reset-hint">恢复播放行为页的默认原伴唱、歌词调色与画面参数</span>
             </div>
           </section>
 
@@ -181,7 +383,7 @@
             <h3>数据位置</h3>
             <div class="row">
               <label>应用版本</label>
-              <span class="val wide">KTV Desktop {{ appPaths.version || '—' }} · Electron {{ appPaths.electronVersion || '—' }} · Chromium {{ appPaths.chromeVersion || '—' }}</span>
+              <span class="val wide">麦可KTV · 开发版</span>
             </div>
             <div class="row">
               <label>数据目录</label>
@@ -213,7 +415,47 @@
               <button @click="pickDir">选择…</button>
               <button @click="openDir">打开</button>
             </div>
-            <p class="hint">点过的歌会自动缓存到这里，下次直接播本地文件。</p>
+            <p class="hint">开启缓存时，点过的歌会自动缓存到这里，下次直接播本地文件。</p>
+
+            <div class="row">
+              <label>音频缓存</label>
+              <div class="seg">
+                <button :class="{ on: s.cacheAudio !== false }" @click="setCacheKind('cacheAudio', true)">缓存到本地</button>
+                <button :class="{ on: s.cacheAudio === false }" @click="setCacheKind('cacheAudio', false)">仅在线播放</button>
+              </div>
+            </div>
+            <div class="row">
+              <label>视频缓存</label>
+              <div class="seg">
+                <button :class="{ on: s.cacheVideo !== false }" @click="setCacheKind('cacheVideo', true)">缓存到本地</button>
+                <button :class="{ on: s.cacheVideo === false }" @click="setCacheKind('cacheVideo', false)">仅在线播放</button>
+              </div>
+            </div>
+            <p class="hint">
+              <b>音频</b>对应搜歌模式，<b>视频</b>对应 MV 模式，可分别设置。「缓存到本地」会保存媒体文件到上面的目录；
+              「仅在线播放」不下载也不读取本地缓存。<b>两项都选「仅在线播放」时，歌词和封面也不再落盘</b>（即原「纯在线模式」，画面内 ASS 字幕不生成，仍可用底部歌词条）。
+            </p>
+            <div class="row">
+              <label>跨平台兜底</label>
+              <div class="seg">
+                <button :class="{ on: !s.disableFallback }" @click="set('disableFallback', false)">允许</button>
+                <button :class="{ on: s.disableFallback }" @click="set('disableFallback', true)">禁用</button>
+              </div>
+            </div>
+            <p class="hint">
+              禁用后严格使用你选的平台：QQ 版权/VIP 拿不到音源就直接报错，不会自动换成酷我等平台的可播版本。
+              MV 也不会换成其他平台的同名视频。
+            </p>
+
+            <div class="row">
+              <label>默认方式</label>
+              <span class="val wide">
+                音频：{{ cacheDefaults.audio ? '缓存到本地' : '仅在线播放' }} · 视频：{{ cacheDefaults.video ? '缓存到本地' : '仅在线播放' }}
+              </span>
+              <button @click="setCacheAsDefault">将当前设为默认</button>
+              <button @click="restoreCacheDefaults">恢复默认</button>
+            </div>
+            <p class="hint">「将当前设为默认」会记住你现在的音频/视频缓存选择；以后点「恢复默认」就回到这套默认方式。</p>
 
             <div class="row">
               <label>队列预下载</label>
@@ -254,82 +496,13 @@
               <div v-if="!cacheFiles.length" class="hint" style="margin-left:0">还没有缓存文件</div>
               <div v-for="f in cacheFiles" :key="f.filename" class="cache-row">
                 <span class="cname" :title="f.filename">{{ f.filename }}</span>
+                <span v-if="f.bitrate" class="cbitrate" :title="`平均码率约 ${f.bitrate} kbps`">{{ f.bitrate }} kbps</span>
                 <span class="csize">{{ fmtSize(f.bytes) }}</span>
                 <span class="ctime">{{ fmtDate(f.mtime) }}</span>
                 <span v-if="f.playing" class="cplay">播放中</span>
                 <button :disabled="f.playing" @click="removeCacheFile(f)">删除</button>
               </div>
             </div>
-
-            <div class="row">
-              <label>歌词显示</label>
-              <div class="seg">
-                <button :class="{ on: s.lyricsOnVideo }" @click="set('lyricsOnVideo', true)">画面内</button>
-                <button :class="{ on: s.showLyrics }" @click="set('showLyrics', true)">底部条</button>
-                <button :class="{ on: !s.lyricsOnVideo && !s.showLyrics }"
-                  @click="setBothLyricsOff">都关</button>
-              </div>
-            </div>
-            <div class="row">
-              <label>歌词模式</label>
-              <div class="seg">
-                <button :class="{ on: !s.lyricMode || s.lyricMode === 'auto' }" @click="set('lyricMode', 'auto')">自动（推荐）</button>
-                <button :class="{ on: s.lyricMode === 'word' }" @click="set('lyricMode', 'word')">逐字</button>
-                <button :class="{ on: s.lyricMode === 'line' }" @click="set('lyricMode', 'line')">逐行</button>
-              </div>
-            </div>
-            <p class="hint">自动：有逐字用逐字，没有就退回逐行。强制逐字时若该平台没有逐字数据，仍会退回逐行。</p>
-            <div class="row">
-              <label>歌词颜色</label>
-              <div class="seg colors">
-                <button v-for="c in LYRIC_PRESETS" :key="c.color" class="swatch"
-                  :class="{ on: String(s.lyricColor || '').toLowerCase() === c.color }"
-                  :style="{ background: c.color }" :title="c.name"
-                  @click="set('lyricColor', c.color)"></button>
-                <input type="color" :value="s.lyricColor || '#27cca4'" title="自定义当前行颜色"
-                  @change="set('lyricColor', $event.target.value)" />
-              </div>
-            </div>
-            <div class="row">
-              <label>下一行颜色</label>
-              <div class="seg colors">
-                <button v-for="c in LYRIC_PRESETS" :key="c.color" class="swatch"
-                  :class="{ on: String(s.lyricNextColor || '').toLowerCase() === c.color }"
-                  :style="{ background: c.color }" :title="c.name"
-                  @click="set('lyricNextColor', c.color)"></button>
-                <input type="color" :value="s.lyricNextColor || '#96acce'" title="自定义下一行颜色"
-                  @change="set('lyricNextColor', $event.target.value)" />
-              </div>
-            </div>
-            <p class="hint">两行颜色同时作用于底部歌词条、音频唱片分栏和 MV 画面字幕；改完立即生效。</p>
-            <div class="row">
-              <label>画面歌词位置</label>
-              <div class="seg">
-                <button :class="{ on: s.lyricsPos === 'bottom' }" @click="set('lyricsPos', 'bottom')">画面底部（推荐）</button>
-                <button :class="{ on: s.lyricsPos === 'center' }" @click="set('lyricsPos', 'center')">屏幕正中</button>
-              </div>
-            </div>
-            <div class="row">
-              <label>滚动特效</label>
-              <div class="seg">
-                <button :class="{ on: s.lyricsScroll !== false }" @click="set('lyricsScroll', true)">开（推荐）</button>
-                <button :class="{ on: s.lyricsScroll === false }" @click="set('lyricsScroll', false)">关</button>
-              </div>
-            </div>
-
-            <div class="row">
-              <label>歌词偏移</label>
-              <input type="range" min="-10000" max="10000" step="100" :value="s.lyricsOffsetMs"
-                @change="set('lyricsOffsetMs', Number($event.target.value))" />
-              <span class="val">{{ s.lyricsOffsetMs > 0 ? '+' : '' }}{{ (s.lyricsOffsetMs / 1000).toFixed(1) }} 秒</span>
-            </div>
-            <p class="hint">MV 歌词比画面早时调正数，歌词比画面晚时调负数。</p>
-
-            <p class="hint">
-              两个是<b>独立开关</b>，可以只开一个、都开、都关。
-              <b>默认只开「画面内」</b>——MV 往往自带歌词，底下再叠一条会重复。
-              画面内是让播放器自己把歌词渲染进视频（视频是原生窗口，网页元素叠不上去）。
-            </p>
 
             <div class="row">
               <label>片源修复</label>
@@ -565,8 +738,8 @@ const THEMES = [
 ]
 
 const SETTINGS_SECTIONS = [
-  { id: 'video', label: '播放与画面', icon: 'monitor', keywords: '内核 mpv libvlc 解码 硬解 软解 缓冲 流畅 歌词 逐字 逐行 颜色 调色' },
-  { id: 'playback', label: '播放行为', icon: 'play', keywords: '原唱 伴唱 默认 播放' },
+  { id: 'video', label: '播放与画面', icon: 'monitor', keywords: '内核 mpv libvlc 解码 硬解 软解 缓冲 流畅 歌词 逐字 逐行 颜色 调色 码率 高码率 音质 优先高码率' },
+  { id: 'playback', label: '播放行为', icon: 'play', keywords: '原唱 伴唱 默认 播放 歌词 调色 颜色' },
   { id: 'theme', label: '界面主题', icon: 'palette', keywords: '主题 配色 密度 大屏 遥控器 舒适 霓虹 翡翠' },
   { id: 'diagnostics', label: '播放诊断', icon: 'activity', keywords: '诊断 卡顿 马赛克 丢帧 分辨率' },
   { id: 'source', label: '数据源', icon: 'database', keywords: '麦动 在线 源 数据源' },
@@ -578,12 +751,18 @@ const SETTINGS_SECTIONS = [
 ]
 
 const LYRIC_PRESETS = [
-  { name: '青绿（默认）', color: '#27cca4' },
-  { name: '金黄', color: '#ffd166' },
+  { name: '红', color: '#ff4d4f' },
+  { name: '绿（默认）', color: '#27cca4' },
+  { name: '蓝', color: '#3b82f6' },
   { name: '粉红', color: '#ff6b9d' },
-  { name: '天蓝', color: '#4fc3f7' },
   { name: '紫色', color: '#b388ff' },
-  { name: '纯白', color: '#ffffff' },
+  { name: '灰色', color: '#9aa4b2' },
+  { name: '金黄', color: '#ffd166' },
+]
+
+const MV_LAYOUT_DEFAULTS = [
+  { align: 'center', x: 0, y: 0 },
+  { align: 'center', x: 0, y: 0 },
 ]
 
 const DEFAULTS = {
@@ -593,7 +772,7 @@ const DEFAULTS = {
   lanPort: 8088,
   videoDecoder: 'software',
   networkCachingMs: 1500,
-  onlineMvQuality: 'auto',
+  onlineMvQuality: '1080',
   defaultVocalMode: 'original',
   cacheMaxBytesPerSecond: 1024 * 1024,
   cacheMaxBytes: 20 * 1024 * 1024 * 1024,
@@ -606,13 +785,29 @@ const DEFAULTS = {
   separatorModel: 'htdemucs',
   repairMode: 'off',
   cacheBeforePlay: true,
+  cacheAudio: true,
+  cacheVideo: true,
+  pureOnline: false,
+  disableFallback: false,
+  preferHighBitrate: false,
+  cacheAudioDefault: true,
+  cacheVideoDefault: true,
   lyricsOnVideo: true,
   lyricMode: 'auto',     // auto（优先逐字、缺失回退逐行）| word | line
   lyricColor: '#27cca4',     // 当前行/已唱字
   lyricNextColor: '#96acce', // 下一行/未唱字
+  lyricFontScale: 1,
+  mvLyricFontScale: 1,
+  mvLyricLayout: MV_LAYOUT_DEFAULTS,
+  mvLyricLayoutDefault: MV_LAYOUT_DEFAULTS,
+  vinylScale: 1,
+  audioBgBlur: 42,
+  audioBgOpacity: 1,
   lyricsPos: 'bottom',   // 画面歌词位置：bottom（默认）| center
   lyricsScroll: true,    // 画面歌词滚动特效
-  lyricsOffsetMs: 0,     // 歌词相对视频的偏移（毫秒）
+  lyricsOffsetMs: 0,     // 全局歌词偏移（毫秒）
+  songLyricOffsets: {},  // 手动逐歌偏移：songId -> 毫秒，优先级最高
+  autoLyricOffsets: {},  // 兜底时长差自动校准，手动值优先
   smoothPlayback: false, // 流畅模式（去抖动），默认关（display-fps 读数不稳时会更卡）
   sourceMode: 'maidong', // maidong | online
   showLyrics: false,   // 默认只画在视频里，底部条不叠一份
@@ -667,6 +862,14 @@ const diag = computed(() => {
   }
 })
 const cacheDir = ref('')
+// 歌词偏移作用范围：global=所有歌，song=只记当前这首（兜底音源版本不同很有用）
+const currentSongId = ref('')
+const offsetScope = ref('global')
+const currentLyricOffset = computed(() => {
+  const manual = currentSongId.value ? s.value.songLyricOffsets?.[currentSongId.value] : undefined
+  if (manual !== undefined) return Number(manual) || 0
+  return Number(s.value.lyricsOffsetMs) || 0
+})
 const migrating = ref(false)
 const cacheStats = ref({ count: 0, bytes: 0 })
 const cacheOpen = ref(false)
@@ -741,16 +944,253 @@ async function refresh() {
   try {
     const st = await bridge.player.status()
     cacheStats.value = st.cache || { count: 0, bytes: 0 }
+    currentSongId.value = st.song?.id || ''
+    offsetScope.value = currentSongId.value && s.value.songLyricOffsets?.[currentSongId.value] !== undefined ? 'song' : 'global'
   } catch { /* 忽略 */ }
 }
 
 /** 改一项设置就立刻落盘（播放器重建等副作用由主进程处理）。 */
+const PLAYBACK_DEFAULTS = {
+  defaultVocalMode: 'original',
+  lyricColor: '#27cca4',
+  lyricNextColor: '#96acce',
+  lyricFontScale: 1,
+  mvLyricFontScale: 1,
+  mvLyricLayout: MV_LAYOUT_DEFAULTS,
+  lyricsPos: 'bottom',
+  lyricsScroll: true,
+  lyricsOffsetMs: 0,
+  songLyricOffsets: {},
+  autoLyricOffsets: {},
+  vinylScale: 1,
+  audioBgBlur: 42,
+  audioBgOpacity: 1,
+}
+
+async function resetPlaybackDefaults() {
+  const defaults = { ...PLAYBACK_DEFAULTS, mvLyricLayout: mvLayoutDefaults.value.map((r) => ({ ...r })) }
+  mvDrafts.value = {}
+  s.value = { ...s.value, ...defaults }
+  await bridge.settings.update(defaults)
+  s.value = await bridge.settings.get()
+  savedText.value = '已恢复默认'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
+}
+
+/** MV 行布局：最多 5 行，第 0 行=当前唱的行，其余行=后续预览行 */
+function normalizeMvRows(rows) {
+  const list = Array.isArray(rows) && rows.length ? rows : MV_LAYOUT_DEFAULTS
+  return list.slice(0, 5).map((r) => ({
+    align: r && (r.align === 'left' || r.align === 'right') ? r.align : 'center',
+    x: Number.isFinite(Number(r && r.x)) ? Math.round(Number(r.x)) : 0,
+    y: Number.isFinite(Number(r && r.y)) ? Math.round(Number(r.y)) : 0,
+  }))
+}
+const mvRows = computed(() => normalizeMvRows(s.value.mvLyricLayout))
+/** 用户保存的默认 MV 行布局（「将当前设为默认」写入，「恢复默认」读取） */
+const mvLayoutDefaults = computed(() => normalizeMvRows(s.value.mvLyricLayoutDefault))
+const mvLayoutDefaultText = computed(() => {
+  const rows = mvLayoutDefaults.value
+  const alignLabel = (a) => (a === 'left' ? '左' : a === 'right' ? '右' : '中')
+  return `${rows.length} 行 · ` + rows.map((r, i) => `第${i + 1}行 ${alignLabel(r.align)}`).join(' / ')
+})
+// 输入框草稿：用户把数字退格到空时保持空白，不能被响应式数据立刻写回 0
+const mvDrafts = ref({})
+function mvOffsetValue(i, axis, fallback) {
+  const k = `${i}:${axis}`
+  return Object.prototype.hasOwnProperty.call(mvDrafts.value, k) ? mvDrafts.value[k] : fallback
+}
+function clearMvDraft(i, axis) {
+  const k = `${i}:${axis}`
+  if (!Object.prototype.hasOwnProperty.call(mvDrafts.value, k)) return
+  const d = { ...mvDrafts.value }
+  delete d[k]
+  mvDrafts.value = d
+}
+function mvPreviewStyle(row, i) {
+  const n = mvRows.value.length
+  const step = 24
+  const dx = Math.round((Number(row.x) || 0) * 0.25)
+  const dy = Math.round((Number(row.y) || 0) * 0.25)
+  const style = { top: `calc(50% + ${Math.round((i - (n - 1) / 2) * step) + dy}px)` }
+  if (row.align === 'left') {
+    style.left = `calc(9% + ${dx}px)`
+    style.transform = 'translateY(-50%)'
+  } else if (row.align === 'right') {
+    style.right = `calc(9% - ${dx}px)`
+    style.transform = 'translateY(-50%)'
+  } else {
+    style.left = `calc(50% + ${dx}px)`
+    style.transform = 'translate(-50%, -50%)'
+  }
+  return style
+}
+async function updateMvRows(rows) {
+  mvDrafts.value = {}
+  await set('mvLyricLayout', normalizeMvRows(rows))
+}
+function setMvRow(i, patch) {
+  const rows = mvRows.value.map((r, idx) => (idx === i ? { ...r, ...patch } : { ...r }))
+  updateMvRows(rows)
+}
+function clampMvOffset(axis, n) {
+  return axis === 'x'
+    ? Math.max(-2000, Math.min(2000, Math.round(n)))
+    : Math.max(-1000, Math.min(1000, Math.round(n)))
+}
+/** 键盘输入过程中实时更新预览（不逐键写盘，回车/失焦再保存） */
+function onMvOffsetInput(i, axis, raw) {
+  const k = `${i}:${axis}`
+  mvDrafts.value = { ...mvDrafts.value, [k]: raw }
+  if (raw === '' || raw === '-' || raw === '+' || raw === '.' || raw === '-.') return
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return
+  const rows = mvRows.value.map((r, idx) => (idx === i ? { ...r, [axis]: clampMvOffset(axis, n) } : { ...r }))
+  s.value = { ...s.value, mvLyricLayout: rows }
+}
+function commitMvOffsetValue(i, axis, raw) {
+  // 清空后直接失焦按 0 处理；正在输入（清空但还没失焦）时保持空白，不打断输入
+  const text = String(raw == null ? '' : raw).trim()
+  if (text === '') {
+    clearMvDraft(i, axis)
+    setMvRow(i, { [axis]: 0 })
+    return
+  }
+  const n = Number(text)
+  if (!Number.isFinite(n)) {
+    clearMvDraft(i, axis)
+    return
+  }
+  clearMvDraft(i, axis)
+  setMvRow(i, { [axis]: clampMvOffset(axis, n) })
+}
+function onMvOffsetChange(i, axis, e) {
+  const raw = e.target.value
+  const n = Number(raw)
+  const cur = mvRows.value[i]?.[axis]
+  // 输入时预览已经更新到同一个值，失焦时不用重复写盘
+  if (raw !== '' && Number.isFinite(n) && clampMvOffset(axis, n) === cur) {
+    clearMvDraft(i, axis)
+    return
+  }
+  commitMvOffsetValue(i, axis, raw)
+}
+function commitMvOffset(i, axis, e) {
+  commitMvOffsetValue(i, axis, e.target.value)
+  e.target.blur()
+}
+function addMvRow() {
+  if (mvRows.value.length >= 5) return
+  updateMvRows([...mvRows.value, { align: 'center', x: 0, y: 0 }])
+}
+function removeMvRow(i) {
+  if (mvRows.value.length <= 1) return
+  updateMvRows(mvRows.value.filter((_, idx) => idx !== i))
+}
+
 async function set(key, value) {
   s.value = { ...s.value, [key]: value }
   await bridge.settings.update({ [key]: value })
   s.value = await bridge.settings.get()
   if (key === 'lanEnabled' || key === 'lanPort') { qrFailed.value = false; await refreshLan() }
   savedText.value = '已保存'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
+}
+
+/** 歌词偏移：全局默认 + 每首歌单独记忆 */
+async function setLyricOffset(ms) {
+  if (!currentSongId.value) {
+    try { currentSongId.value = (await bridge.player.status()).song?.id || '' } catch { /* 忽略 */ }
+  }
+  if (offsetScope.value === 'song' && currentSongId.value) {
+    const map = { ...(s.value.songLyricOffsets || {}), [currentSongId.value]: ms }
+    await set('songLyricOffsets', map)
+  } else {
+    await set('lyricsOffsetMs', ms)
+  }
+}
+async function setOffsetScope(scope) {
+  if (scope === 'song' && !currentSongId.value) {
+    try { currentSongId.value = (await bridge.player.status()).song?.id || '' } catch { /* 忽略 */ }
+  }
+  if (scope === 'song' && !currentSongId.value) return
+  // 切到「仅本首」时把当前显示值固化下来，避免滑块突然跳到 0
+  if (scope === 'song' && currentSongId.value && s.value.songLyricOffsets?.[currentSongId.value] === undefined) {
+    await set('songLyricOffsets', { ...(s.value.songLyricOffsets || {}), [currentSongId.value]: currentLyricOffset.value })
+  }
+  offsetScope.value = scope
+}
+async function clearSongOffset() {
+  if (!currentSongId.value) return
+  const manual = { ...(s.value.songLyricOffsets || {}) }
+  delete manual[currentSongId.value]
+  const auto = { ...(s.value.autoLyricOffsets || {}) }
+  delete auto[currentSongId.value]
+  s.value = { ...s.value, songLyricOffsets: manual, autoLyricOffsets: auto }
+  await bridge.settings.update({ songLyricOffsets: manual, autoLyricOffsets: auto })
+  s.value = await bridge.settings.get()
+  savedText.value = '已恢复默认'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
+  offsetScope.value = 'global'
+}
+
+/** 音频/MV 分开设置；两项都改为在线时主进程会自动进入纯在线（歌词/封面不落盘） */
+async function setCacheKind(key, value) {
+  await bridge.settings.update({ [key]: value })
+  s.value = await bridge.settings.get()
+  savedText.value = '已保存'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
+}
+
+/** 用户保存的默认缓存方式（「将当前设为默认」写入，「恢复默认」读取） */
+const cacheDefaults = computed(() => ({
+  audio: s.value.cacheAudioDefault !== false,
+  video: s.value.cacheVideoDefault !== false,
+}))
+async function setCacheAsDefault() {
+  const patch = {
+    cacheAudioDefault: s.value.cacheAudio !== false,
+    cacheVideoDefault: s.value.cacheVideo !== false,
+  }
+  await bridge.settings.update(patch)
+  s.value = await bridge.settings.get()
+  savedText.value = '已设为默认'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
+}
+async function restoreCacheDefaults() {
+  const audio = s.value.cacheAudioDefault !== false
+  const video = s.value.cacheVideoDefault !== false
+  s.value = { ...s.value, cacheAudio: audio, cacheVideo: video, pureOnline: false }
+  await bridge.settings.update({ cacheAudio: audio, cacheVideo: video, pureOnline: false })
+  s.value = await bridge.settings.get()
+  savedText.value = '已恢复默认缓存方式'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
+}
+
+/** 将当前 MV 行布局保存为用户默认（行数、对齐、X/Y 偏移一起记住） */
+async function setMvLayoutAsDefault() {
+  const def = mvRows.value.map((r) => ({ ...r }))
+  mvDrafts.value = {}
+  await bridge.settings.update({ mvLyricLayoutDefault: def })
+  s.value = await bridge.settings.get()
+  savedText.value = '已将当前 MV 行布局设为默认'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
+}
+/** 把当前 MV 行布局恢复成用户保存的默认布局 */
+async function restoreMvLayoutDefault() {
+  const def = mvLayoutDefaults.value.map((r) => ({ ...r }))
+  mvDrafts.value = {}
+  s.value = { ...s.value, mvLyricLayout: def }
+  await bridge.settings.update({ mvLyricLayout: def })
+  s.value = await bridge.settings.get()
+  savedText.value = '已恢复默认 MV 行布局'
   setTimeout(() => { savedText.value = '' }, 1500)
   emit('changed')
 }
@@ -947,6 +1387,13 @@ h3 { margin: 0 0 10px; font-size: 13px; color: var(--gold); font-weight: 600; }
 .row input[type=color] { width: 30px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: transparent; cursor: pointer; }
 .seg button.on { background: var(--focus-fill); border-color: var(--focus); color: var(--on-focus); font-weight: 600; }
 
+.reset-row { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.reset-btn { padding: 7px 14px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--btn); color: var(--text); cursor: pointer; white-space: nowrap; }
+.reset-btn:hover { border-color: var(--focus); color: var(--focus); }
+.reset-hint { margin: 0; }
+.slider-wrap { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.slider-wrap input[type="range"] { flex: 1; min-width: 0; accent-color: var(--focus); cursor: pointer; }
+.slider-wrap .val { flex: none; width: 46px; text-align: right; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .hint { margin: 0 0 12px 100px; font-size: 12px; color: var(--dim-2); line-height: 1.6; }
 .hint b { color: var(--text-2); }
 
@@ -977,9 +1424,52 @@ footer button { padding: 7px 18px; }
   border-bottom: 1px solid var(--line); }
 .cache-row:last-child { border-bottom: 0; }
 .cache-row .cname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cache-row .cbitrate { flex: none; width: 78px; text-align: right; color: var(--dim-2); }
 .cache-row .csize { flex: none; width: 74px; text-align: right; color: var(--dim); }
 .cache-row .ctime { flex: none; width: 74px; color: var(--dim-2); }
 .cache-row .cplay { flex: none; color: var(--focus); }
 .cache-row button { padding: 3px 10px; font-size: 12px; }
 input.num { width: 90px; }
+
+/* MV 歌词行布局编辑器 */
+.mv-layout-editor {
+  margin: 4px 0 12px 100px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);
+}
+.mv-layout-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.mv-layout-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.mv-layout-tip { font-size: 11px; color: var(--dim-2); }
+.mv-layout-body { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+.mv-layout-preview {
+  position: relative; flex: 0 0 250px; height: 144px;
+  border-radius: 8px; background: #000; overflow: hidden; border: 1px solid var(--line);
+}
+.mv-preview-row {
+  position: absolute; white-space: nowrap; font-size: 13px; font-weight: 700; color: #fff;
+  text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 1px -1px 0 #000, -1px -1px 0 #000;
+}
+.mv-preview-row:first-child { color: var(--lyric-color, #27cca4); }
+.mv-preview-row:not(:first-child) { color: var(--lyric-next, #96acce); }
+.mv-layout-rows { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 6px; }
+.mv-layout-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mv-row-label { width: 46px; flex: none; font-size: 12px; color: var(--dim); }
+.seg.mv-align button { padding: 4px 9px; font-size: 12px; }
+.mv-off { display: flex; align-items: center; gap: 3px; font-size: 11px; color: var(--dim-2); }
+.mv-off input {
+  width: 64px; padding: 4px 6px; font-size: 12px; text-align: right;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+}
+.mv-off input:focus { outline: 2px solid var(--focus); outline-offset: 0; }
+/* 隐藏数字输入框的上下箭头，给键盘输入留出空间；键盘上下键仍可微调 */
+.mv-off input::-webkit-outer-spin-button,
+.mv-off input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.mv-off input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.mv-del { padding: 3px 8px; font-size: 14px; line-height: 1; color: var(--accent-text); }
+.mv-del:disabled { opacity: .35; cursor: not-allowed; }
+.mv-add {
+  margin-top: 2px; padding: 6px 12px; font-size: 12px;
+  border: 1px dashed var(--line); border-radius: 8px; background: transparent; color: var(--text-2);
+}
+.mv-add:hover:not(:disabled) { border-color: var(--focus); color: var(--focus); }
+.mv-add:disabled { opacity: .45; cursor: not-allowed; }
 </style>

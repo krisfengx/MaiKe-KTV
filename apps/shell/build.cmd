@@ -1,5 +1,5 @@
 @echo off
-rem Build KTV Desktop for Windows.
+rem Build MaiKe-KTV for Windows.
 rem   build.cmd         -> NSIS installer + portable exe
 rem   build.cmd --dir   -> unpacked dir only (faster, for debugging)
 setlocal

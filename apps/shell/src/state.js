@@ -88,7 +88,9 @@ function emptyState() {
       videoDecoder: 'software',
       // 网络流缓冲（毫秒）。网络抖动大时调大更稳，但起播会慢一点。
       networkCachingMs: 1500,
-      onlineMvQuality: 'auto',
+      onlineMvQuality: '1080',  // 平台账号面板之外的通用 MV 清晰度
+      biliQuality: '1080',      // B站专项清晰度：4K / 1080P+ / 1080P / 720P / 480P / 360P
+      biliHires: true,          // B站 Hi-Res 音质（大会员）
 
       // 后台缓存限速（字节/秒）。默认 1MB/s，避免和播放抢带宽；0 = 不限速
       cacheMaxBytesPerSecond: 1024 * 1024,
@@ -96,6 +98,19 @@ function emptyState() {
       cacheMaxBytes: 20 * 1024 * 1024 * 1024,
       // 缓存目录；空字符串表示用默认目录
       cacheDir: '',
+      // 在线媒体是否缓存到本地：音频（搜歌）和视频（MV）分开控制。
+      // false = 不下载、不读旧缓存，直接在线播放。
+      cacheAudio: true,
+      cacheVideo: true,
+      // 纯在线模式：媒体、歌词、封面都不落盘，全部只从网络读取（不写缓存目录）
+      pureOnline: false,
+      // 禁用跨平台兜底：QQ 拿不到音源时不再偷偷换酷我，失败就明确报错
+      disableFallback: false,
+      // 在线解析时优先请求高码率音源（主要影响缓存下来的文件）
+      preferHighBitrate: false,
+      // 用户自己保存的默认缓存方式（设置页「将当前设为默认」写入，「恢复默认」读取）
+      cacheAudioDefault: true,
+      cacheVideoDefault: true,
       // true = 播放时暂停后台缓存（对网络敏感的环境最有效）
       cacheOnlyWhenIdle: false,
 
@@ -148,6 +163,21 @@ function emptyState() {
       // 歌词颜色：当前行/已唱字、下一行/未唱字（同时用于画面 ASS 字幕）
       lyricColor: '#27cca4',
       lyricNextColor: '#96acce',
+      lyricFontScale: 1,      // 音频歌词字号缩放（0.7~1.6）
+      // MV 画面歌词独立设置：字号和行布局；颜色与搜歌模式共用 lyricColor / lyricNextColor
+      mvLyricFontScale: 1,
+      mvLyricLayout: [
+        { align: 'center', x: 0, y: 0 },   // 第 0 行：当前唱的行（卡拉OK扫色）
+        { align: 'center', x: 0, y: 0 },   // 第 1 行：下一句预览，默认放在下一行
+      ],
+      // 用户自己保存的默认 MV 行布局（「将当前设为默认」写入，「恢复默认」读取）
+      mvLyricLayoutDefault: [
+        { align: 'center', x: 0, y: 0 },
+        { align: 'center', x: 0, y: 0 },
+      ],
+      vinylScale: 1,          // 唱片封面大小缩放（0.6~1.6）
+      audioBgBlur: 42,        // 音频封面毛玻璃模糊半径 px
+      audioBgOpacity: 1,      // 音频封面背景透明度 0.2~1
       // 画面歌词的位置：bottom（默认，**画面底部居中**）/ center（屏幕正中）
       //
       // ⚠️ 默认是 bottom。曾经默认成 center，用户的反馈是
@@ -157,6 +187,9 @@ function emptyState() {
       // 画面歌词的滚动特效（滑入 + 下一行预览 + 换行淡出）
       lyricsScroll: true,
       lyricsOffsetMs: 0,
+      // 按 songId 记忆的歌词偏移，覆盖全局值（不同平台版本差异不同）
+      songLyricOffsets: {},
+      autoLyricOffsets: {},  // 兜底音源时长差自动校准（用户手动设置优先）
 
       // 流畅模式（去抖动）：interpolation + display-resample。
       //
@@ -251,6 +284,10 @@ class UserState {
     // 分发的片源用 d3d11va 硬解会出马赛克（docs/16 里查过），在线流遇到坏包时
     // 硬解也不做错误掩盖。只有 auto 会被改；用户显式选了"硬解"就尊重他的选择。
     if (ver < 3 && settings.videoDecoder === 'auto') settings.videoDecoder = 'software';
+    // MV 清晰度只保留 自动/480/720/1080；旧的 1080h 收敛到 1080
+    if (!['auto', '480', '720', '1080'].includes(settings.onlineMvQuality)) settings.onlineMvQuality = '1080';
+    // 用户要求不再自动加歌词偏移：清掉历史自动值，手动 songLyricOffsets 不受影响
+    settings.autoLyricOffsets = {};
     return {
       version: SCHEMA_VERSION,
       queue: Array.isArray(raw.queue) ? raw.queue : [],
@@ -294,7 +331,9 @@ class UserState {
    */
   addToQueue(song, opts = {}) {
     const existing = this.data.queue.find(
-      (q) => q.songId === song.id && (q.status === QueueStatus.Waiting || q.status === QueueStatus.Playing)
+      (q) => q.songId === song.id
+        && String(q.mvId || '') === String(song.mvId || '')
+        && (q.status === QueueStatus.Waiting || q.status === QueueStatus.Playing)
     );
     if (existing) return { entry: null, duplicate: true, existing };
 
@@ -310,6 +349,11 @@ class UserState {
       platform: song.platform || null,
       platformId: song.platformId || null,
       mvId: song.mvId || null,
+      playMode: song.playMode || (song.mvId ? 'mv' : 'audio'),
+      originPlatform: song.originPlatform || '',
+      originId: song.originId || '',
+      lyricUrl: song.lyricUrl || '',
+      requiresVip: song.requiresVip === true,
       cover: song.cover || '',
       duration: song.duration || 0,
       artist: song.artist || song.singer || '',

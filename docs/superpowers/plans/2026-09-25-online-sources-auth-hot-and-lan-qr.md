@@ -285,7 +285,7 @@ Expected: all tests pass and NSIS/portable artifacts are produced.
 
 - [ ] **Step 4: Verify the installer**
 
-Install silently, confirm `%LOCALAPPDATA%\\Programs\\KTV Desktop\\KTV Desktop.exe`, then uninstall silently.
+Install silently, confirm `%LOCALAPPDATA%\\Programs\\MaiKe-KTV\\MaiKeKTV.exe`, then uninstall silently.
 
 - [ ] **Step 5: Commit and tag**
 

@@ -2,7 +2,7 @@
 
 const {
   cleanKeyword, httpsUrl, normalizeSong, okSongs, fail, authError, noPlayable,
-  notSupported, errorReason, fetchJson,
+  notSupported, errorReason, fetchJson, shareTitle,
 } = require('./common');
 
 const SEARCH_API = 'https://pd.musicapp.migu.cn/MIGUM2.0/v1.0/content/search_all.do';
@@ -33,6 +33,7 @@ function parseSong(song = {}) {
     mvId,
     album: song.albumName || '',
     cover: httpsUrl(img),
+    lyricUrl: song.lyricUrl || '',
   });
 }
 
@@ -64,7 +65,8 @@ async function hot(opts = {}, ctx = {}) {
     const list = (json?.columnInfo?.contents || []).map((x) => x?.objectInfo).filter(Boolean);
     const start = (page - 1) * pageSize;
     const slice = list.slice(start, start + pageSize);
-    return okSongs(slice.map(parseSong).filter(Boolean), start + pageSize < list.length);
+    const songs = slice.map(parseSong).filter(Boolean);
+    return okSongs(opts.onlyMv ? songs.filter((s) => s.hasMv) : songs, start + pageSize < list.length);
   } catch (e) {
     return fail('咪咕热门榜失败: ' + e.message, errorReason(e.message));
   }
@@ -107,4 +109,12 @@ async function resolveMv(mvId, opts = {}, ctx = {}) {
   }
 }
 
-module.exports = { id: 'migu', label: '咪咕', needsAuth: true, auth: true, mv: true, search, hot, resolveAudio, resolveMv, parseSong };
+/** 咪咕分享链接/口令 → 一条可点播结果（公开接口按 id 查不到详情，用分享文案搜同曲） */
+async function parseLink(link, opts = {}, ctx = {}) {
+  const kw = shareTitle(link);
+  if (!kw) return fail('无法从链接里识别咪咕歌曲');
+  const r = await search(kw, { page: 1, pageSize: 5, ...(opts || {}) }, ctx);
+  return r.ok && r.songs?.length ? { ok: true, song: r.songs[0] } : fail('没有找到链接对应的咪咕歌曲');
+}
+
+module.exports = { id: 'migu', label: '咪咕', needsAuth: true, auth: true, mv: true, search, hot, parseLink, resolveAudio, resolveMv, parseSong };
