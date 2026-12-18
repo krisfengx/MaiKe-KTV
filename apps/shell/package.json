@@ -1,6 +1,6 @@
 {
   "name": "@ktv/shell",
-  "version": "0.5.11",
+  "version": "1.0.0",
   "private": true,
   "description": "Windows 桌面版 KTV 点歌系统",
   "main": "src/main.js",

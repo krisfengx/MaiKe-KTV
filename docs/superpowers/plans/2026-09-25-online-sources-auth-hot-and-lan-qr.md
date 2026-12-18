@@ -270,7 +270,7 @@ git commit -m "feat: make lan qr entry visible"
 
 - [ ] **Step 1: Bump the version**
 
-Set root, shell and lockfile versions to `0.5.0`.
+Set root, shell and lockfile versions consistently.
 
 - [ ] **Step 2: Document the feature**
 
@@ -291,6 +291,6 @@ Install silently, confirm `%LOCALAPPDATA%\\Programs\\MaiKe-KTV\\MaiKeKTV.exe`, t
 
 ```bash
 git add -A
-git commit -m "release: v0.5.0 online sources auth hot content and lan qr"
-git tag v0.5.0
+git commit -m "release: online sources auth hot content and lan qr"
+git tag v1.0.0
 ```
