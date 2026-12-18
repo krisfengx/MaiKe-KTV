@@ -35,8 +35,8 @@
 
     <main class="main" :style="mainStyle">
       <section class="left">
-        <div class="stage"><VideoStage :active="hasVideo && !modalOpen" :audio="hasMedia && !hasVideo" :song="status.song" :lan-info="lanInfo" :lyric-line="currentLine" :next-line="nextLine" :lyric-lines="audioLyricLines" :lyric-index="audioLyricIndex" :lyric-status="audioLyricStatus" :lyric-words="audioLyricWords" :lyric-time="status.time" :lyric-offset-ms="effectiveLyricOffset" :playing="status.playing" :show-lyrics="lyricsOnVideo" :fullscreen="fullscreen" :bottom-inset="fullscreen && controlsVisible ? 58 : 0" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" :lyric-font-scale="lyricFontScale" :vinyl-scale="vinylScale" :audio-bg-blur="audioBgBlur" :audio-bg-opacity="audioBgOpacity" @open-lan="openLan" @seek-line="seekLyricLine" /></div>
-        <LyricsBar v-show="!fullscreen && showLyrics" :song-id="status.song?.id || ''" :time="status.time" :offset-ms="effectiveLyricOffset" :playing="status.playing" :lyric-mode="lyricMode" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" @line="onLyricLine" @lines="onLyricLines" />
+        <div class="stage"><VideoStage :active="hasVideo && !modalOpen" :audio="hasMedia && !hasVideo" :song="status.song" :lan-info="lanInfo" :lyric-line="currentLine" :next-line="nextLine" :lyric-lines="audioLyricLines" :lyric-index="audioLyricIndex" :lyric-status="audioLyricStatus" :lyric-words="audioLyricWords" :lyric-time="status.time" :lyric-offset-ms="effectiveLyricOffset" :playing="status.playing" :show-lyrics="lyricsOnVideo" :fullscreen="fullscreen" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" :lyric-font-scale="lyricFontScale" :vinyl-scale="vinylScale" :audio-bg-blur="audioBgBlur" :audio-bg-opacity="audioBgOpacity" @open-lan="openLan" @seek-line="seekLyricLine" /></div>
+        <LyricsBar v-show="!fullscreen && showLyrics" :song-id="status.song?.id || ''" :time="status.time" :offset-ms="effectiveLyricOffset" :playing="status.playing && status.stateName === 'Playing'" :lyric-mode="lyricMode" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" @line="onLyricLine" @lines="onLyricLines" />
         <PlayerControls
           :song-name="displayName"
           :song-singer="displaySinger"
@@ -220,8 +220,8 @@ const effectiveLyricOffset = computed(() => {
 const sourceDetailFull = computed(() => {
   const s = status.value.song
   if (!s) return ''
-  const label = (p) => ({ qq: 'QQ音乐', netease: '网易云', kugou: '酷狗', kuwo: '酷我', migu: '咪咕', qishui: '汽水', bilibili: 'B站' }[p] || p || '未知')
-  let base = `选曲：${label(s.platform)} · 音频：${label(s.audioPlatform || s.platform)} · 歌词：${label(s.lyricPlatform || s.audioPlatform || s.platform)}`
+  const label = (p) => ({ qq: 'QQ音乐', netease: '网易云', kugou: '酷狗', kuwo: '酷我', migu: '咪咕', qishui: '汽水', bilibili: 'B站', user: '用户导入' }[p] || p || '未知')
+  let base = `选曲：${label(s.platform)} · 音频：${label(s.audioPlatform || s.platform)} · 歌词：${label(s.lyricSource || s.lyricPlatform || s.audioPlatform || s.platform)}`
   // 任何源、任何模式：悬停都带视频清晰度（MV）与音质/码率（搜歌/MV 都显示）
   const bili = (s.audioPlatform || s.platform) === 'bilibili'
   const fmtV = (q) => (/^\d+$/.test(String(q)) ? `${q}P` : String(q))
@@ -239,8 +239,8 @@ const sourceDetailFull = computed(() => {
 const sourceDetail = computed(() => {
   const s = status.value.song
   if (!s) return ''
-  const short = (p) => ({ qq: 'QQ', netease: '网易', kugou: '酷狗', kuwo: '酷我', migu: '咪咕', qishui: '汽水', bilibili: 'B站' }[p] || p || '未知')
-  let base = `选曲${short(s.platform)} · 音频${short(s.audioPlatform || s.platform)} · 歌词${short(s.lyricPlatform || s.audioPlatform || s.platform)}`
+  const short = (p) => ({ qq: 'QQ', netease: '网易', kugou: '酷狗', kuwo: '酷我', migu: '咪咕', qishui: '汽水', bilibili: 'B站', user: '导入' }[p] || p || '未知')
+  let base = `选曲${short(s.platform)} · 音频${short(s.audioPlatform || s.platform)} · 歌词${short(s.lyricSource || s.lyricPlatform || s.audioPlatform || s.platform)}`
   const d = Number(s.durationDelta)
   if (d) base += ` · 差${d > 0 ? '+' : ''}${d}s`
   return base
@@ -418,7 +418,7 @@ async function onPlaylistPicked(name) {
  * 这时给出明确提示而不是静默失败。
  */
 async function setPitch(semitones) {
-  const v = Math.max(-6, Math.min(6, Math.round(Number(semitones) || 0)))
+  const v = Math.max(-12, Math.min(12, Math.round(Number(semitones) || 0)))
   if (!bridge.player?.setPitch) return
   try {
     const r = await bridge.player.setPitch(v)
@@ -862,7 +862,7 @@ onBeforeUnmount(() => {
 .app.fullscreen .main { grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0; }
 .app.fullscreen .splitter, .app.fullscreen .right { display: none !important; }
 /* 全屏：舞台始终铺满整个窗口，控制条作为底部叠层淡入淡出；
-   视频原生窗口的底边由 VideoStage 根据 bottomInset 让出控制条高度，不触发布局回流。 */
+   控制条显隐不能让视频原生窗口改高度，否则 mpv 会按新窗口重新做 letterbox，画面会突然缩小/位移。 */
 .app.fullscreen .left { position: relative; display: block; }
 .app.fullscreen .stage { position: absolute; inset: 0; }
 .app.fullscreen :deep(.controls) {

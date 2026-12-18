@@ -168,6 +168,9 @@ const OBS = {
 
 const POLL_INTERVAL_MS = 250;
 const STALL_THRESHOLD_MS = 6000;
+// Buffering 也可能导致时间轴长期不动（paused-for-cache），但正常起播前会有短暂缓冲，
+// 给更长的容忍时间再判定为流异常，避免误触发恢复。
+const BUFFER_STALL_THRESHOLD_MS = 12000;
 const PROGRESS_THRESHOLD_MS = 1000;
 
 /** 按枚举值反查名字（State/AudioChannel 都是 value -> name） */
@@ -700,7 +703,7 @@ class MpvPlayer extends EventEmitter {
   }
 
   /**
-   * 变调（半音，-6 ~ +6）。0 = 不变调。
+   * 变调（半音，-12 ~ +12，上下各一个八度）。0 = 不变调。
    *
    * 用 ffmpeg 的 rubberband 滤镜：它是**时长不变、只改音高**的算法
    * （和 Android 端 SoundTouch 同类）。不能用 asetrate+atempo 那种土办法，
@@ -709,7 +712,7 @@ class MpvPlayer extends EventEmitter {
    * 实测（440Hz 纯音）：+7 半音 -> 660Hz，-5 半音 -> 331Hz，时长不变。
    */
   setPitch(semitones) {
-    this._pitchSemitones = Math.max(-6, Math.min(6, Math.round(Number(semitones) || 0)));
+    this._pitchSemitones = Math.max(-12, Math.min(12, Math.round(Number(semitones) || 0)));
     return this._applyAudioFilters();
   }
 
@@ -925,12 +928,16 @@ class MpvPlayer extends EventEmitter {
     if (!this.isStream) { this._stallMs = 0; return; }
     const advancing = status.time > this._lastTime;
     this._lastTime = status.time;
-    const shouldCount = status.playing && status.stateName === 'Playing';
+    // ⚠️ Buffering 时 playing 仍是 true，但 time-pos 不动。旧代码只认 Playing，
+    // 网络流卡在缓冲里就永远不触发恢复，表现为「进度条不动、歌词却继续滚」。
+    const buffering = status.stateName === 'Buffering';
+    const shouldCount = status.playing && (status.stateName === 'Playing' || buffering);
     if (!shouldCount || advancing) { this._stallMs = 0; this._stallReported = false; return; }
     this._stallMs += POLL_INTERVAL_MS;
-    if (this._stallMs >= STALL_THRESHOLD_MS && !this._stallReported) {
+    const threshold = buffering ? BUFFER_STALL_THRESHOLD_MS : STALL_THRESHOLD_MS;
+    if (this._stallMs >= threshold && !this._stallReported) {
       this._stallReported = true;
-      this.emit('stalled', { ...status, reason: 'no-progress', stalledMs: this._stallMs });
+      this.emit('stalled', { ...status, reason: buffering ? 'buffering-stall' : 'no-progress', stalledMs: this._stallMs });
     }
   }
 

@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('ktv', {
   },
   covers: {
     lookup: (items) => ipcRenderer.invoke('covers:lookup', items),
+    known: (items) => ipcRenderer.invoke('covers:known', items),
     stats: () => ipcRenderer.invoke('covers:stats'),
     onReady: (cb) => {
       const handler = (_e, p) => cb(p);

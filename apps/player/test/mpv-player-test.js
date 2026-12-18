@@ -85,10 +85,10 @@ t('变调：半音 -> 频率比', () => {
   assert.ok(Math.abs(pitchRatio(7) - 1.498307) < 1e-5, '+7 半音应约 1.4983');
 });
 
-t('变调：范围夹到 -6..+6，并取整', () => {
+t('变调：范围夹到 -12..+12，并取整', () => {
   const p = new MpvPlayer({ volume: 0 });
-  p.setPitch(99); assert.strictEqual(p.getPitch(), 6);
-  p.setPitch(-99); assert.strictEqual(p.getPitch(), -6);
+  p.setPitch(99); assert.strictEqual(p.getPitch(), 12);
+  p.setPitch(-99); assert.strictEqual(p.getPitch(), -12);
   p.setPitch(2.4); assert.strictEqual(p.getPitch(), 2);
   p.setPitch('abc'); assert.strictEqual(p.getPitch(), 0);
   p.dispose();

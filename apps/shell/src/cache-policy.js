@@ -21,7 +21,13 @@ function cacheKindForSong(song) {
 function isForeignSourceCache(song, meta) {
   if (!song || !song.platform || song.platform === 'netease') return false;
   const src = String(meta?.sourcePlatform || meta?.platform || '');
-  return !!src && src !== String(song.platform);
+  if (!src || src === String(song.platform)) return false;
+  // 有明确 source/audioPlatform 的跨平台兜底缓存是应用自己生成的合法缓存，
+  // 不是“拿别家缓存冒充用户所选平台的原生音源”。例如 QQ 版权曲 → 酷我 → B站，
+  // meta.sourcePlatform=kuwo、audioPlatform=bilibili、source=qq-kuwo-bilibili；
+  // 这种缓存必须能命中，否则每次都重新走在线流，B站 Hi-Res 流一抖动就断音。
+  if (meta?.audioPlatform && meta?.source) return false;
+  return true;
 }
 
 module.exports = { isKindCacheEnabled, cacheKindForSong, isForeignSourceCache };

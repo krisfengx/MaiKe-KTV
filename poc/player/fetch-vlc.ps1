@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   下载便携版 libVLC（Windows x64）到 resources/runtime/vlc。
   本项目不把 libVLC 提交进 git，首次使用前执行一次即可。

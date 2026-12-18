@@ -72,6 +72,11 @@
             <p v-if="message" class="message" :class="{ error: messageError }">{{ message }}</p>
           </section>
         </div>
+
+        <footer>
+          <span class="saved">{{ savedText }}</span>
+          <button @click="$emit('close')">关闭</button>
+        </footer>
       </div>
     </div>
   </teleport>
@@ -98,6 +103,7 @@ const messageError = ref(false)
 const kuwoVip = ref(null)
 const biliQuality = ref('1080')
 const biliHires = ref(true)
+const savedText = ref('')
 const biliQualityOptions = [
   { value: 'auto', label: '自动', title: '向 B站请求最高档，按账号权限自动回落' },
   { value: '2160', label: '4K', title: 'qn=120，需大会员' },
@@ -115,6 +121,24 @@ const vipText = computed(() => {
   return '未开通（会员曲只能试听，播放前会提示）'
 })
 let timer = null
+let msgTimer = null
+let savedTimer = null
+
+function showSaved(text = '已保存') {
+  savedText.value = text
+  clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => { savedText.value = '' }, 1500)
+}
+
+function showMessage(text, error = false) {
+  message.value = text
+  messageError.value = error
+  clearTimeout(msgTimer)
+  msgTimer = setTimeout(() => {
+    message.value = ''
+    messageError.value = false
+  }, 2200)
+}
 
 async function refreshVip() {
   try { kuwoVip.value = await bridge.kuwo?.vipStatus?.() || null } catch { kuwoVip.value = null }
@@ -132,13 +156,23 @@ async function loadBiliSettings() {
 }
 async function setBiliQuality(value) {
   biliQuality.value = value
-  try { await bridge.settings?.update?.({ biliQuality: value }) } catch { /* 忽略 */ }
-  emit('changed')
+  try {
+    await bridge.settings?.update?.({ biliQuality: value })
+    showSaved('已保存')
+    emit('changed')
+  } catch (e) {
+    showMessage('清晰度保存失败：' + e.message, true)
+  }
 }
 async function setBiliHires(value) {
   biliHires.value = value
-  try { await bridge.settings?.update?.({ biliHires: value }) } catch { /* 忽略 */ }
-  emit('changed')
+  try {
+    await bridge.settings?.update?.({ biliHires: value })
+    showSaved('已保存')
+    emit('changed')
+  } catch (e) {
+    showMessage('Hi-Res 保存失败：' + e.message, true)
+  }
 }
 
 async function refresh() {
@@ -253,7 +287,11 @@ watch(() => props.open, (open) => {
   }
 }, { immediate: true })
 
-onBeforeUnmount(() => clearInterval(timer))
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  clearTimeout(msgTimer)
+  clearTimeout(savedTimer)
+})
 </script>
 
 <style scoped>
@@ -290,6 +328,8 @@ textarea:focus { border-color: var(--focus); }
 .hint.small { margin: 8px 0 0; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .message { margin: 12px 0 0; font-size: 12px; color: #35c46a; }
 .message.error { color: #ff7b72; }
+footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--panel-2); }
+footer .saved { flex: 1; font-size: 12px; color: var(--focus); }
 .vip-line { margin: -6px 0 14px; font-size: 12px; color: #ffd166; }
 .vip-refresh { margin-left: 6px; padding: 2px 8px; font-size: 11px; }
 .bili-settings { margin: -6px 0 14px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--panel-2) 60%, transparent); }

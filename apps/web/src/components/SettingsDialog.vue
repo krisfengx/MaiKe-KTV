@@ -435,6 +435,16 @@
               <b>音频</b>对应搜歌模式，<b>视频</b>对应 MV 模式，可分别设置。「缓存到本地」会保存媒体文件到上面的目录；
               「仅在线播放」不下载也不读取本地缓存。<b>两项都选「仅在线播放」时，歌词和封面也不再落盘</b>（即原「纯在线模式」，画面内 ASS 字幕不生成，仍可用底部歌词条）。
             </p>
+
+            <div class="row">
+              <label>封面缓存</label>
+              <div class="seg">
+                <button :class="{ on: s.cacheCoverAfterPlay !== false }" @click="set('cacheCoverAfterPlay', true)">播放后缓存</button>
+                <button :class="{ on: s.cacheCoverAfterPlay === false }" @click="set('cacheCoverAfterPlay', false)">不缓存</button>
+              </div>
+            </div>
+            <p class="hint">只在歌曲真正播放后把封面图片写入本地；浏览列表/悬浮不会生成新封面文件。关闭时仍然显示远程封面，但不落盘。</p>
+
             <div class="row">
               <label>跨平台兜底</label>
               <div class="seg">
@@ -468,7 +478,7 @@
             </div>
             <p class="hint">
               <b>点歌后立刻把接下来要唱的几首缓存到本地</b>，轮到它们时直接读本地文件，不会再"边下边播"。
-              关掉的话就只缓存正在播的那首（更省带宽，但下一首起播可能受网络影响）。
+              关掉的话就只缓存正在播的那首（更省带宽，但下一首起播可能受网络影响）。与下面的「起播方式」无关：选「立刻播」时队列预下载仍会后台进行。
             </p>
 
             <div class="row">
@@ -787,6 +797,7 @@ const DEFAULTS = {
   cacheBeforePlay: true,
   cacheAudio: true,
   cacheVideo: true,
+  cacheCoverAfterPlay: true,
   pureOnline: false,
   disableFallback: false,
   preferHighBitrate: false,

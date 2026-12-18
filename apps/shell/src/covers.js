@@ -106,6 +106,25 @@ class CoverService {
     this._dirty = false;
     // 纯在线模式：封面只在内存里用远程 URL，不读也不写本地图片和索引
     this.memoryOnly = false;
+    // 是否把封面图片落到 resources/covers/img；关闭时只保留远程 URL，不产生图片文件
+    this.cacheImages = true;
+  }
+
+  setCacheImages(on) {
+    this.cacheImages = !!on;
+    return this;
+  }
+
+  /** 只返回已经缓存的封面，不查网络、不入队（列表/悬浮用） */
+  known(items) {
+    const out = {};
+    for (const it of items || []) {
+      const id = String(it?.id || '');
+      if (!id) continue;
+      const v = this.map.get(id);
+      if (v?.url) out[id] = v.url;
+    }
+    return out;
   }
 
   setMemoryOnly(on) {
@@ -198,7 +217,7 @@ class CoverService {
           remote = job.cover || (await this.fetchCover(job.name, job.singer)) || '';
         } catch { remote = ''; }
         let url = remote;
-        if (remote && !this.memoryOnly) {
+        if (remote && !this.memoryOnly && this.cacheImages !== false) {
           try { url = (await saveCoverImage(this.cacheFile, remote, job.fileBase || '')) || remote; }
           catch { url = remote; }
         }

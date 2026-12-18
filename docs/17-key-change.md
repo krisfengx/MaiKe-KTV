@@ -4,11 +4,11 @@
 
 ## 结论
 
-**用 mpv 的 `rubberband` 滤镜，半音为步长，范围 ±6。**
+**用 mpv 的 `rubberband` 滤镜，半音为步长，范围 ±12（上下各一个八度）。**
 
 ```js
 // apps/player/src/mpv-player.js
-setPitch(semitones)          // -6 ~ +6，0 = 原调
+setPitch(semitones)          // -12 ~ +12，0 = 原调
 _applyAudioFilters()         // pan（声道隔离）和 rubberband（变调）合成一条 lavfi 链
 ```
 

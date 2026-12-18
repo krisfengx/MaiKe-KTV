@@ -27,6 +27,11 @@ function prefetchQueue() {
 
 设置项：**设置 → 缓存 → 队列预下载**，可选 关闭 / 下一首 / 接下来 3 首 / 接下来 5 首。
 
+在线源的队列预下载与「起播方式」无关：即使选了「立刻播（起播快）」，`cacheBeforePlay=false`
+也只影响当前播放曲目是否等下载完再出声，不应阻止等待中的歌曲后台缓存。
+（历史上 `prefetchOnlineQueue()` / `prefetchCatalogFallbackQueue()` 曾以 `cacheBeforePlay === false`
+提前返回，导致设置里选了预下载但队列一直显示「排队缓存…」却不下载，已移除该限制。）
+
 实测：连点 4 首，第 1 首立刻播（缓存完成），后 3 首全部进入 `queued` 状态开始后台下载。
 
 ## 2. 缓存管理

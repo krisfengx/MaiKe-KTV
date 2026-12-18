@@ -164,7 +164,7 @@
           <span class="sk-lines"><i class="sk-name"></i><i class="sk-meta"></i></span>
         </div>
       </div>
-      <div v-else-if="!catalogReady" class="empty notice first-run">
+      <div v-else-if="!catalogReady && tab !== 'online' && tab !== 'local'" class="empty notice first-run">
         <div class="fr-title">曲库还没装</div>
         <div class="fr-desc">
           曲库是曲目数据（约 440MB 下载、988MB 解压）。装好之后就能搜 67 万首歌并在线播放。
@@ -466,6 +466,7 @@ const searchHistory = ref([])
 const onlineSaves = ref([])   // 在线收藏（曲库里没有的歌）
 const covers = ref({})        // songId -> 封面 URL（曲库自己的数据里没有封面）
 let offCoverReady = null
+let catalogPollStopped = false
 // 在线搜歌：结果来自网易云（曲库里没有的歌）
 const onlineSongs = ref([])
 const onlineOnlyMv = ref(false)
@@ -1082,24 +1083,47 @@ function switchTab(id) {
 
 const mediaRoot = ref('')
 
-onMounted(async () => {
+async function refreshCatalogStatus() {
   try {
     const st = await bridge.catalog.status()
     catalogReady.value = !!st.ready
     catalogInfo.value = st.ready
       ? `${st.songs.toLocaleString()} 首 · ${st.singers.toLocaleString()} 位歌手`
       : (st.error || '')
-  } catch (e) { catalogInfo.value = e.message }
-
-  if (catalogReady.value) {
-    try { languages.value = await bridge.catalog.languages() } catch { /* 忽略 */ }
-    await refreshLetters()
-    try {
-      const f = await bridge.catalog.singerFacets()
-      singerAreas.value = f.areas || []
-      singerTypes.value = f.types || []
-    } catch { /* 忽略 */ }
+    return catalogReady.value
+  } catch (e) {
+    catalogInfo.value = e.message
+    return false
   }
+}
+
+async function loadCatalogMeta() {
+  try { languages.value = await bridge.catalog.languages() } catch { /* 忽略 */ }
+  await refreshLetters()
+  try {
+    const f = await bridge.catalog.singerFacets()
+    singerAreas.value = f.areas || []
+    singerTypes.value = f.types || []
+  } catch { /* 忽略 */ }
+}
+
+/** 主进程的曲库服务是异步拉起的，首屏可能还没就绪：轮询等待，就绪后补数据并刷新当前列表 */
+async function pollCatalogReady() {
+  for (let i = 0; i < 20 && !catalogPollStopped && !catalogReady.value; i++) {
+    await new Promise((r) => setTimeout(r, 700))
+    if (catalogPollStopped) return
+    if (!(await refreshCatalogStatus())) continue
+    await loadCatalogMeta()
+    if (tab.value === 'hot') loadHot(1)
+    else if (tab.value === 'singers') loadSingers(1)
+    else if (tab.value === 'search' && query.value.trim()) runSearch(1)
+    return
+  }
+}
+
+onMounted(async () => {
+  if (await refreshCatalogStatus()) await loadCatalogMeta()
+  else pollCatalogReady()
   // 每页条数 / 封面开关是用户偏好，启动时读一次（hover 时不重复读）
   try {
     const s = await bridge.settings.get()
@@ -1172,26 +1196,25 @@ function coverItem(x) {
 }
 
 /**
- * 查封面。
+ * 显示封面：只读已缓存的封面，不查网络、不产生新缓存。
  *
- * 策略：**首屏前 EAGER_COVERS 行立即查，其余等 hover**。
- * 全页预取的话，翻一页热歌榜就是 30 次请求；只查首屏 + hover
- * 能把大部分"用户根本没看"的请求省掉，而可见区域又不会空着。
+ * 封面只在歌曲真正播放后由主进程缓存（且受设置开关控制）；
+ * 列表/悬浮只把已经缓存过的图显示出来，避免浏览曲库就写一堆没点过的封面。
  *
  * @param {Array} [only] 指定条目（hover 用）；不传就取当前列表前 N 行
  */
 async function loadCovers(only) {
-  if (!bridge.covers?.lookup || !coversEnabled.value) return
+  if (!bridge.covers?.known || !coversEnabled.value) return
   const src = only || currentList.value.slice(0, EAGER_COVERS)
   const items = src.map(coverItem).filter((x) => x.id && x.name && !covers.value[x.id])
   if (!items.length) return
   try {
-    const known = await bridge.covers.lookup(items)
+    const known = await bridge.covers.known(items)
     if (known && Object.keys(known).length) covers.value = { ...covers.value, ...known }
   } catch { /* 忽略 */ }
 }
 
-/** 鼠标移上去才查这一条 */
+/** 悬浮只尝试显示已缓存封面，不触发查询/下载 */
 function coverOnHover(x) {
   if (!coversEnabled.value || covers.value[x.id]) return
   loadCovers([x])
@@ -1240,6 +1263,7 @@ function onKey(e) {
 
 onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => {
+  catalogPollStopped = true
   window.removeEventListener('keydown', onKey)
   offCoverReady?.()
 })

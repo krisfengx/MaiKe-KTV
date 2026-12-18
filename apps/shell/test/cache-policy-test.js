@@ -43,6 +43,11 @@ t('回退缓存不能冒充所选平台的原生音源', () => {
   assert.strictEqual(isForeignSourceCache({ platform: 'qq' }, { sourcePlatform: 'qq' }), false);
   // 网易云→酷我是允许的兜底，不能删
   assert.strictEqual(isForeignSourceCache({ platform: 'netease' }, { sourcePlatform: 'kuwo' }), false);
+  // QQ→酷我→B站：有完整 source/audioPlatform 的合法兜底缓存，必须命中而不是删掉重走在线流
+  assert.strictEqual(isForeignSourceCache(
+    { platform: 'qq' },
+    { platform: 'qq', sourcePlatform: 'kuwo', audioPlatform: 'bilibili', source: 'qq-kuwo-bilibili' },
+  ), false);
 });
 
 console.log(`\n缓存开关策略测试：${pass} 通过 / ${fail} 失败`);

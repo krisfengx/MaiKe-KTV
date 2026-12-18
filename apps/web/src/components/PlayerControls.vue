@@ -94,10 +94,10 @@
     </div>
 
     <div v-if="pitchSupported" class="pitch" :title="pitchText">
-      <button aria-label="降半音" @click="$emit('pitchStep', -1)" :disabled="!hasMedia || pitch <= -6" title="降半音（[）">♭</button>
+      <button aria-label="降半音" @click="$emit('pitchStep', -1)" :disabled="!hasMedia || pitch <= -12" title="降半音（[）">♭</button>
       <button class="pitch-val" :class="{ on: pitch !== 0 }" :disabled="!hasMedia"
         @click="$emit('pitch', 0)" :title="pitch === 0 ? '当前原调' : '点击还原原调（\\）'">{{ pitchLabel }}</button>
-      <button aria-label="升半音" @click="$emit('pitchStep', 1)" :disabled="!hasMedia || pitch >= 6" title="升半音（]）">♯</button>
+      <button aria-label="升半音" @click="$emit('pitchStep', 1)" :disabled="!hasMedia || pitch >= 12" title="升半音（]）">♯</button>
     </div>
 
     <!-- 音量：窄窗口下改成更短的滑块，而不是整块消失 ——

@@ -84,8 +84,6 @@ const props = defineProps({
   playing: { type: Boolean, default: false },
   showLyrics: { type: Boolean, default: true },
   fullscreen: { type: Boolean, default: false },
-  // 全屏时底部控制条叠层高度：视频原生窗口让出这一条，避免控制条盖住画面
-  bottomInset: { type: Number, default: 0 },
 })
 const emit = defineEmits(['openLan', 'seekLine'])
 // 封面加载失败时显示唱片占位图标，而不是把 img 隐藏后留一个黑盘
@@ -230,12 +228,11 @@ function reportBounds() {
   const node = el.value
   if (!node || !window.ktv) return
   const r = node.getBoundingClientRect()
-  const inset = Math.max(0, Number(props.bottomInset) || 0)
   window.ktv.video.setBounds({
     x: Math.round(r.left),
     y: Math.round(r.top),
     width: Math.round(r.width),
-    height: Math.max(1, Math.round(r.height - inset)),
+    height: Math.max(1, Math.round(r.height)),
   })
   updateLyricWindowSize()
 }
@@ -265,8 +262,6 @@ watch(() => props.active, (on) => {
   if (on) scheduleReport()
 }, { immediate: true })
 
-// 全屏下控制条显示/隐藏时，同步调整视频窗口底边
-watch(() => props.bottomInset, () => { if (props.active) scheduleReport() })
 // 音频模式、歌词开关或歌词条数变化时，重新计算可见行数
 watch(() => [props.audio, props.showLyrics, props.lyricLines.length, props.fullscreen], scheduleReport)
 </script>

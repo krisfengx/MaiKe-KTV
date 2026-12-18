@@ -48,16 +48,19 @@ function outExtFor(sourceFile, hasVideo = false) {
   return '.mkv';
 }
 
-/** ffmpeg 可执行文件：优先用环境变量，其次随包/常见安装位置，最后 PATH。 */
+/** ffmpeg 可执行文件：环境变量 → 随包 runtime → 开发目录 → 旧机器路径 → PATH。 */
 function resolveFfmpeg() {
   if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
   const repo = path.resolve(__dirname, '..', '..', '..');
   const candidates = [
+    // electron-builder 的 extraResources 会把 resources/runtime 复制到 process.resourcesPath/runtime
+    path.join(process.resourcesPath || '', 'runtime', 'ffmpeg', 'ffmpeg.exe'),
+    // 源码运行（electron .）时直接用仓库里的 resources/runtime
     path.join(repo, 'resources', 'runtime', 'ffmpeg', 'ffmpeg.exe'),
     'D:/A-Develop/ffmpeg_full/bin/ffmpeg.exe',
   ];
   for (const c of candidates) {
-    try { if (fs.existsSync(c)) return c; } catch { /* 继续 */ }
+    try { if (c && fs.existsSync(c)) return c; } catch { /* 继续 */ }
   }
   return 'ffmpeg';
 }

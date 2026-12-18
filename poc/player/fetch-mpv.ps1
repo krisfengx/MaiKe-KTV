@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   下载便携版 mpv（Windows x64）到 resources/runtime/mpv。
   本项目不把 mpv 提交进 git，首次使用前执行一次即可。
@@ -12,7 +12,7 @@
   只需要 mpv.exe 一个文件（静态链接，无额外依赖）。
 
 .EXAMPLE
-  pwsh -File poc/player/fetch-mpv.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File poc/player/fetch-mpv.ps1
 #>
 param(
     [string]$Release = '20261210',
@@ -44,24 +44,46 @@ if (-not $sevenZip -and -not (Test-Path $bsdtar)) {
     throw "没找到 7z 或系统 tar.exe，无法解压 .7z。请先装 7-Zip 再跑本脚本。"
 }
 
+$gh = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$Release/$Asset"
 $urls = @(
-    "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$Release/$Asset",
-    "https://ghfast.top/https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$Release/$Asset"
+    $gh,
+    "https://gh-proxy.com/$gh",
+    "https://ghfast.top/$gh"
 )
 $archive = Join-Path $runtimeDir $Asset
 $downloaded = $false
 $ProgressPreference = 'SilentlyContinue'
+$curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
 foreach ($url in $urls) {
-    try {
-        Write-Host "下载 $url"
-        Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing -TimeoutSec 1800
-        if ((Get-Item $archive).Length -lt 1MB) { throw "下载文件过小" }
-        $downloaded = $true
-        break
-    } catch {
-        Write-Warning "下载失败: $($_.Exception.Message)"
-        if (Test-Path $archive) { Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue }
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        try {
+            Write-Host "下载 $url（第 $attempt 次）"
+            if ($curlCmd) {
+                & $curlCmd.Source -L --fail --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 3600 -C - -o $archive $url
+                if ($LASTEXITCODE -ne 0) { throw "curl exit $LASTEXITCODE" }
+            } else {
+                Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing -TimeoutSec 1800
+            }
+            if ((Get-Item $archive).Length -lt 1MB) { throw "下载文件过小" }
+            $magic = [System.IO.File]::ReadAllBytes($archive)[0..5] -join ','
+            if ($magic -ne '55,122,188,175,39,28') { throw "不是合法 7z 压缩包 (magic=$magic)" }
+            $downloaded = $true
+            break
+        } catch {
+            Write-Warning "下载失败: $($_.Exception.Message)"
+            $keepPartial = $false
+            if (Test-Path $archive) {
+                if ((Get-Item $archive).Length -ge 6) {
+                    $m = [System.IO.File]::ReadAllBytes($archive)[0..5] -join ','
+                    $keepPartial = ($m -eq '55,122,188,175,39,28')
+                }
+            }
+            if (-not $keepPartial -and (Test-Path $archive)) {
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
+    if ($downloaded) { break }
 }
 if (-not $downloaded) { throw "mpv 所有下载源均失败" }
 
@@ -71,13 +93,25 @@ New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 if ($sevenZip) {
     & $sevenZip x $archive "-o$tmp" -y | Out-Null
 } else {
-    & $bsdtar -xf $archive -C $tmp mpv.exe
+    & $bsdtar -xf $archive -C $tmp
+}
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    throw "解压 mpv 失败（exit $LASTEXITCODE）"
 }
 
 $found = Get-ChildItem -Path $tmp -Recurse -Filter 'mpv.exe' | Select-Object -First 1
-if (-not $found) { throw "解压后没找到 mpv.exe" }
+if (-not $found) {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    throw "解压后没找到 mpv.exe"
+}
 Copy-Item $found.FullName $targetExe -Force
 Remove-Item -Recurse -Force $tmp
 Remove-Item -Force $archive
 
-Write-Host "mpv 已安装: $targetExe"
+$ver = (& $targetExe --version 2>&1 | Select-Object -First 1)
+if ($LASTEXITCODE -ne 0 -or -not $ver) {
+    Remove-Item -LiteralPath $targetExe -Force -ErrorAction SilentlyContinue
+    throw "mpv 安装后无法运行"
+}
+Write-Host "mpv 已安装: $targetExe ($ver)"

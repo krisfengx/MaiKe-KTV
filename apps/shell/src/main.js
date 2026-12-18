@@ -1963,6 +1963,50 @@ function cacheOnlineMedia(song, resolved, kind) {
 }
 
 /**
+ * 后台缓存完成后，如果当前歌还在播在线流，无缝切到本地文件。
+ * 这样「边下边播」的这一遍也能吃到缓存，不用等下次播放。
+ */
+async function switchCurrentToLocalCache(song, cached) {
+  try {
+    if (!currentSong || currentSong.id !== song.id) return false;
+    if (!cached?.path || player.filePath === cached.path) return false;
+    if (!player.isStream) return false;
+    const pos = Number(player.currentTime?.() || 0);
+    const wasPlaying = !!player.isPlayingNow?.();
+    switchingSource = true;
+    endedDuringSwitch = false;
+    await player.load(cached.path, {
+      accomp: Number(currentSong.accomp) || 0,
+      isStream: false,
+      online: true,
+      keepSubtitles: true,
+    });
+    if (wasPlaying) player.play();
+    if (pos > 1000) {
+      if (typeof player.waitForLoaded === 'function') await player.waitForLoaded(15000);
+      else {
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline && player.currentTime() < 200) await sleep(200);
+      }
+      let dur = 0;
+      try { dur = Number(player.getStatus().duration) || 0; } catch { /* 忽略 */ }
+      player.seek(Math.max(0, dur > 1000 ? Math.min(pos, dur - 500) : pos));
+    }
+    currentSong = { ...currentSong, cachedFile: path.basename(cached.path) };
+    supervisor.setSong(currentSong);
+    pushStatus();
+    notify('已切换到本地缓存播放', 'ok');
+    return true;
+  } catch (e) {
+    console.warn('[online-cache] 切到本地缓存失败:', e.message);
+    return false;
+  } finally {
+    switchingSource = false;
+    endedDuringSwitch = false;
+  }
+}
+
+/**
  * 只解析在线媒体地址，不下载。
  * 播放链路等待这一步即可起播；QQ 网页抓流可能慢，所以调用方必须先向界面反馈“准备中”。
  */
@@ -2103,7 +2147,7 @@ async function prefetchOnlineItem(song) {
 function prefetchOnlineQueue() {
   if (!state || !platformAuth) return { queued: 0 };
   const settings = state.getSettings();
-  if (settings.cacheBeforePlay === false) return { queued: 0 };
+  // 队列预下载与「起播方式」无关：即使选了「立刻播」，等待中的歌也要后台缓存。
   const depth = Math.max(0, Math.min(Number(settings.prefetchDepth) || 0, 5));
   if (!depth) return { queued: 0 };
   const items = state.getQueue()
@@ -2353,7 +2397,9 @@ async function resolveOnlineAndPlay(song) {
     }
     afterSourceReady(currentSong, sourceUrl, isStream);
     if (!cached && resolved && isKindCacheEnabled(kind, cacheSettings)) {
-      cacheOnlineMedia(song, resolved, kind).catch((e) => {
+      cacheOnlineMedia(song, resolved, kind).then((r) => {
+        if (r?.ok && r.path) switchCurrentToLocalCache(song, { kind: r.kind || kind, path: r.path });
+      }).catch((e) => {
         notify('在线缓存失败，下次仍会重新获取：' + e.message, 'warn');
       });
     }
@@ -2579,7 +2625,7 @@ async function preseparateQueue() {
 async function prefetchCatalogFallbackQueue() {
   if (!downloads || !state || fallbacksDisabled()) return { queued: 0 };
   const settings = state.getSettings();
-  if (settings.cacheBeforePlay === false) return { queued: 0 };
+  // 队列预下载与「起播方式」无关：即使选了「立刻播」，等待中的歌也要后台缓存。
   const depth = Math.max(0, Math.min(Number(settings.prefetchDepth) || 0, 5));
   if (!depth) return { queued: 0 };
   const items = state.getQueue().filter((q) => q.status === 'waiting' && !q.online && q.playSource !== 'online' && !q.platform).slice(0, depth);
@@ -2972,6 +3018,9 @@ function registerIpc() {
     if (patch && patch.cacheOnlyWhenIdle !== undefined && downloads) {
       downloads.pauseWhilePlaying = !!patch.cacheOnlyWhenIdle;
     }
+    if (patch && patch.cacheCoverAfterPlay !== undefined && covers) {
+      covers.setCacheImages(!!patch.cacheCoverAfterPlay);
+    }
     if (patch && patch.repairMode !== undefined && downloads) {
       downloads.repairMode = patch.repairMode;
     }
@@ -3268,6 +3317,12 @@ function registerIpc() {
     if (r.ok) {
       // 拿到逐字时间轴就编成 ASS 卡拉OK字幕挂到画面上（逐行时仍走 marquee/OSD）
       applyVideoLyrics(songId, r.words, r.lrc, r.wordLevel);
+      // B站等平台本身没歌词，实际歌词来自 QQ/网易云/酷我…：把真实来源单独记下来给悬停提示用，
+      // 不改 lyricPlatform（它仍用于下次歌词缓存的平台/id 匹配）
+      if (currentSong && currentSong.id === songId && r.source) {
+        currentSong = { ...currentSong, lyricSource: r.source };
+        pushStatus();
+      }
       // 提示歌词来源，方便确认是否对齐到实际播放的平台/版本
       const platName = { netease: '网易云音乐', qq: 'QQ音乐', kugou: '酷狗音乐', kuwo: '酷我音乐', migu: '咪咕音乐', qishui: '汽水音乐', bilibili: 'Bilibili' }[r.source] || r.source || '平台';
       const key = `${songId}:ok:${r.source}:${r.wordLevel ? 1 : 0}`;
@@ -3337,6 +3392,8 @@ function registerIpc() {
     });
     return covers.lookup(list);
   });
+  // 列表/悬浮只读已缓存封面，不查网络、不产生新缓存
+  ipcMain.handle('covers:known', (_e, items) => (covers ? covers.known(items) : {}));
   ipcMain.handle('covers:stats', () => (covers ? covers.stats() : { count: 0, queued: 0 }));
 
   ipcMain.handle('cache:dir', () => MEDIA_BASE);
@@ -3780,6 +3837,7 @@ app.whenReady().then(async () => {
     fetchCover: fetchNeteaseCover,
   }).init();
   covers.setMemoryOnly(!!state.getSettings().pureOnline);
+  covers.setCacheImages(state.getSettings().cacheCoverAfterPlay !== false);
   // 解析完一张就推给界面（封面是一个一个冒出来的，不阻塞列表）
   covers.onReady = (songId, url) => {
     // 正在播的曲目补到封面：立刻回填状态，音频分栏的唱片才能转起来
