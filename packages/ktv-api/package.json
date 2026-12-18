@@ -1,6 +1,6 @@
 {
   "name": "@ktv/ktv-api",
-  "version": "1.0.0",
+  "version": "0.0.0",
   "private": true,
   "description": "KTV 取流 provider：把曲目解析成可播放地址（凭证由本地配置提供）",
   "type": "commonjs",

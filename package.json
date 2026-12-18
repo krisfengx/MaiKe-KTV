@@ -1,6 +1,6 @@
 {
   "name": "maike-ktv",
-  "version": "1.0.0",
+  "version": "0.0.0",
   "private": true,
   "description": "麦可KTV：Windows 桌面版 KTV 点歌系统（Electron + Vue 3 + mpv/libVLC + muse.db 曲库 + 在线取流）",
   "scripts": {

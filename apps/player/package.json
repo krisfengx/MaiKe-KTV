@@ -1,6 +1,6 @@
 {
   "name": "@ktv/player",
-  "version": "1.0.0",
+  "version": "0.0.0",
   "private": true,
   "description": "libVLC 播放器封装：原伴唱切换（切音轨/切声道）、seek、音量",
   "type": "commonjs",

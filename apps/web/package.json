@@ -1,6 +1,6 @@
 {
   "name": "@ktv/web",
-  "version": "1.0.0",
+  "version": "0.0.0",
   "private": true,
   "description": "KTV 前端：大屏点歌界面（Vue 3 + Vite）",
   "type": "module",

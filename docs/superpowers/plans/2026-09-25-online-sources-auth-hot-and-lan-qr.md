@@ -257,7 +257,7 @@ git commit -m "feat: make lan qr entry visible"
 
 ---
 
-### Task 6: Documentation, version bump, regression tests and packaging
+### Task 6: Documentation, regression tests and packaging
 
 **Files:**
 - Modify: `CHANGELOG.md`
@@ -268,29 +268,25 @@ git commit -m "feat: make lan qr entry visible"
 - Modify: `docs/10-packaging.md`
 - Create: `docs/35-online-sources-auth-hot-and-lan-qr.md`
 
-- [ ] **Step 1: Bump the version**
-
-Set root, shell and lockfile versions consistently.
-
-- [ ] **Step 2: Document the feature**
+- [ ] **Step 1: Document the feature**
 
 Document the three new sources, login/cookie behavior, hot empty state, and the three LAN QR entry points. State that Bilibili is intentionally not included.
 
-- [ ] **Step 3: Run full verification**
+- [ ] **Step 2: Run full verification**
 
 Run: `npm run build:web`
 Run: `npm test`
 Run: `npm --prefix apps/shell run dist` with the configured Electron mirrors.
 Expected: all tests pass and NSIS/portable artifacts are produced.
 
-- [ ] **Step 4: Verify the installer**
+- [ ] **Step 3: Verify the installer**
 
 Install silently, confirm `%LOCALAPPDATA%\\Programs\\MaiKe-KTV\\MaiKeKTV.exe`, then uninstall silently.
 
-- [ ] **Step 5: Commit and tag**
+- [ ] **Step 4: Commit and tag**
 
 ```bash
 git add -A
 git commit -m "release: online sources auth hot content and lan qr"
-git tag v1.0.0
+git tag release
 ```

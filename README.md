@@ -1,6 +1,22 @@
+<div align="center">
+
+<img src="docs/screenshots/logo.png" alt="MaiKe-KTV logo" width="120">
+
 # 麦可KTV（MaiKe-KTV）
 
-Windows 桌面版 KTV 点歌系统，面向客厅、KTV 包间、触屏点歌机和 Windows 迷你主机。项目复用同作者的 `karaoke-companion`，并参考非商业项目 `maidong-ktv` 的实现方案。
+---
+
+面向客厅、包间与触屏点歌机的 **Windows 桌面 KTV 点歌系统**，支持本地曲库与在线音源、**原伴唱切换 / 变调 / 逐字歌词**。
+
+基于同作者的 [karaoke-companion](https://github.com/weisun23) 前端，并参考非商业项目 `maidong-ktv` 的实现方案扩展而来。
+
+[![Windows](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+
+[简体中文](#) · [GitHub](https://github.com/krisfengx/MaiKe-KTV) · [Issues](https://github.com/krisfengx/MaiKe-KTV/issues) · [许可证](LICENSE) · [架构](docs/00-architecture.md) · [更新日志](CHANGELOG.md) · [工程文档](docs/engineering/README.md)
+
+![Electron](https://img.shields.io/badge/Electron-33-2F3244?style=flat-square&logo=electron&logoColor=white) ![Vue](https://img.shields.io/badge/Vue-3-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white) ![mpv](https://img.shields.io/badge/mpv-default-6C9E37?style=flat-square) ![libVLC](https://img.shields.io/badge/libVLC-fallback-7B5CB8?style=flat-square) ![License](https://img.shields.io/badge/License-%E9%9D%9E%E5%95%86%E7%94%A8-EA4C3A?style=flat-square)
+
+</div>
 
 > **非商业项目**：本项目仅供个人学习、研究、测试和非商业使用。禁止商业运营、收费使用、售卖、租赁、硬件预装、捆绑分发或提供收费技术支持。详见 [LICENSE](LICENSE)。
 
