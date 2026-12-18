@@ -8,8 +8,6 @@
 
 面向客厅、包间与触屏点歌机的 **Windows 桌面 KTV 点歌系统**，支持本地曲库与在线音源、**原伴唱切换 / 变调 / 逐字歌词**。
 
-基于同作者的 [karaoke-companion](https://github.com/weisun23) 前端，并参考非商业项目 `maidong-ktv` 的实现方案扩展而来。
-
 [![Windows](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 
 [简体中文](#) · [GitHub](https://github.com/krisfengx/MaiKe-KTV) · [Issues](https://github.com/krisfengx/MaiKe-KTV/issues) · [许可证](LICENSE) · [架构](docs/00-architecture.md) · [更新日志](CHANGELOG.md) · [工程文档](docs/engineering/README.md)
@@ -662,3 +660,17 @@ maidong 分发的 `.ts` **不是明文 TS**，而是迅雷系加密文件（512 
 - **接口偶尔返回广告片源**：已通过"URL 必须含 musicNo"过滤掉；万一漏网，
   6 秒卡死检测会自动重新取地址。
 - **播放卡顿时可把「缓存时机」改成「仅空闲时」**——完全不和播放抢带宽。
+
+## 💐 致谢 / Credits
+
+- [karaoke-companion](https://github.com/weisun23) — 前端 UI、歌词组件与在线聚合后端 / Frontend UI, lyrics components and online aggregation backend
+- [maidong-ktv](https://gitee.com/yangyachao-X/maidong-ktv)（杨家三郎）— 原伴唱切换、曲库分发与取流方案的参考 / Reference for vocal switching, catalog distribution and streaming
+- [Electron](https://github.com/electron/electron) — 跨平台桌面壳 / Cross-platform desktop shell
+- [Vue.js](https://github.com/vuejs/core) — 前端框架 / UI framework
+- [mpv](https://github.com/mpv-player/mpv) — 默认播放内核与 ASS 逐字歌词 / Default playback engine and ASS word-level lyrics
+- [libVLC](https://www.videolan.org/vlc/) — 回退播放内核 / Fallback playback engine
+- [FFmpeg](https://ffmpeg.org/) — 全流程音视频处理 / The entire media pipeline
+- [Demucs](https://github.com/facebookresearch/demucs) — AI 人声分离 / AI vocal separation
+- [PyTorch](https://github.com/pytorch/pytorch) — 分离推理运行时 / Separation inference runtime
+- 网易云、QQ 音乐、酷狗、咪咕、酷我等公开接口与歌词来源 / Public APIs and lyrics providers including NetEase, QQ Music, Kugou, Migu and Kuwo
+- 所有提 issue / PR 的伙伴们 / Everyone who filed an issue or PR 💜
