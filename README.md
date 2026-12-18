@@ -6,7 +6,7 @@
 
 ---
 
-面向客厅、包间与触屏点歌机的 **Windows 桌面 KTV 点歌系统**，支持本地曲库与在线音源、**原伴唱切换 / 变调 / 逐字歌词**。
+**Windows 桌面 KTV 点歌系统** —— 本地曲库与在线音源、**原伴唱切换 / 变调 / 逐字歌词**。
 
 [![Windows](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 
