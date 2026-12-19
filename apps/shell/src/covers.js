@@ -171,6 +171,15 @@ class CoverService {
       const hit = this.map.get(id);
       if (hit) {
         hit.at = Date.now();
+        // 在线结果自带平台封面时，以它为准刷新旧缓存。
+        // 之前第一次播放可能没有 cover，封面服务按歌名猜了网易云的版本，
+        // 之后即使 QQ 搜索给了正确专辑封面，也会一直命中旧缓存（如《晴天》叶惠美）。
+        const explicit = String(it?.cover || '').trim();
+        if (/^https?:\/\//i.test(explicit) && explicit !== hit.remote && !this.pending.has(id)) {
+          hit.localTried = true;
+          add({ id, name: it.name || '', singer: it.singer || '', cover: explicit, fileBase: desiredStem, upgrade: true, urgent, oldUrl: hit.url });
+          continue;
+        }
         if (hit.url) known[id] = hit.url;
         if (desiredStem && hit.fileBase !== desiredStem) hit.fileBase = desiredStem;
         // 老缓存只有远程 URL：后台下载成本地图，下次就能离线显示

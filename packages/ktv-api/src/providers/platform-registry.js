@@ -82,4 +82,8 @@ module.exports = {
   listPlatforms, getPlatform, searchPlatform, hotPlatform, parseLink,
   resolveAudio, resolveMv, checkKuwoVip: onlineSearch.checkKuwoVip,
   suggestedLyricOffsetMs: onlineSearch.suggestedLyricOffsetMs,
+  durationClose: onlineSearch.durationClose,
+  sameSongTitle: onlineSearch.sameSongTitle,
+  biliCandidateScore: onlineSearch.biliCandidateScore,
+  hasVocals: onlineSearch.hasVocals,
 };

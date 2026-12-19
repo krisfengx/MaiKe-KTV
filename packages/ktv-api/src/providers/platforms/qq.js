@@ -2,7 +2,7 @@
 
 const {
   cleanKeyword, normalizeSong, okSongs, fail, authError, noPlayable, notSupported,
-  errorReason, postJson, shareTitle,
+  errorReason, fetchJson, postJson, shareTitle,
 } = require('./common');
 
 const API_HOST = 'https://u.y.qq.com/cgi-bin/musicu.fcg';
@@ -49,7 +49,22 @@ async function search(keyword, opts = {}, ctx = {}) {
       },
     };
     const json = await postJson(API_HOST, body, { headers: { Referer: REFERER, ...cookieHeaders(ctx) }, fetch: opts.fetch });
-    const list = json?.['music.search.SearchCgiService']?.data?.body?.song?.list || [];
+    let list = json?.['music.search.SearchCgiService']?.data?.body?.song?.list || [];
+    // 新版 musicu 搜索偶尔被风控过滤（code 2001 / is_filter -12 / 空列表），
+    // 这时退回旧版 client_search_cp，字段结构兼容 parseSong。
+    if (!list.length) {
+      const u = new URL('https://c.y.qq.com/soso/fcgi-bin/client_search_cp');
+      u.searchParams.set('w', kw);
+      u.searchParams.set('p', String(page));
+      u.searchParams.set('n', String(pageSize));
+      u.searchParams.set('format', 'json');
+      u.searchParams.set('cr', '1');
+      u.searchParams.set('new_json', '1');
+      try {
+        const legacy = await fetchJson(u, { headers: { Referer: 'https://y.qq.com/', ...cookieHeaders(ctx) }, fetch: opts.fetch });
+        list = legacy?.data?.song?.list || [];
+      } catch { /* 旧接口也失败就保持空列表 */ }
+    }
     const songs = list.map(parseSong).filter(Boolean);
     if (opts.onlyMv) return okSongs(songs.filter((s) => s.hasMv), list.length >= pageSize);
     return okSongs(songs, list.length >= pageSize);

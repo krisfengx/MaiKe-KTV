@@ -24,7 +24,7 @@
         <div class="search-wrap" @click="focusSearch">
           <Icon name="search" :size="15" />
           <input
-            ref="searchInput"
+            ref="librarySearchInput"
             v-model="query"
             class="search"
             type="text"
@@ -63,7 +63,7 @@
         <div class="search-wrap" @click="focusSearch">
           <Icon name="search" :size="15" />
           <input
-            ref="searchInput"
+            ref="onlineSearchInput"
             v-model="query"
             class="search"
             type="text"
@@ -94,9 +94,10 @@
         <!-- 分享链接解析独占一行：各平台都支持，输入框长，和搜索/筛选挤一起会被压扁 -->
         <div class="share-link-row">
           <span class="share-row-label">{{ platformLabel(onlinePlatform) }}链接</span>
-          <div class="share-input-wrap">
+          <div class="share-input-wrap" @click="focusShareLink">
             <Icon name="search" :size="15" />
             <input
+              ref="shareLinkInput"
               v-model="shareLink"
               class="search share-link"
               type="text"
@@ -438,7 +439,9 @@ const tabs = computed(() => (props.sourceMode === 'online'
 
 const tab = ref('hot')
 const query = ref('')
-const searchInput = ref(null)
+const librarySearchInput = ref(null)
+const onlineSearchInput = ref(null)
+const shareLinkInput = ref(null)
 const lang = ref('')
 const languages = ref([])
 const songs = ref([])
@@ -465,6 +468,12 @@ const activeLetter = ref('')   // 当前选中的首字母（'' = 不筛选）
 const searchHistory = ref([])
 const onlineSaves = ref([])   // 在线收藏（曲库里没有的歌）
 const covers = ref({})        // songId -> 封面 URL（曲库自己的数据里没有封面）
+
+// 搜索请求竞态保护：切标签/改平台/快速回车会连发多次请求，
+// 老请求后回来时不能覆盖新结果，否则会偶发「搜到了却显示没找到」。
+let catalogLoadSeq = 0
+let onlineLoadSeq = 0
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let offCoverReady = null
 let catalogPollStopped = false
 // 在线搜歌：结果来自网易云（曲库里没有的歌）
@@ -658,6 +667,7 @@ async function loadHot(pageNo = 1) {
 
 async function runSearch(pageNo = 1) {
   if (tab.value === 'singers') return loadSingers(pageNo)
+  const seq = ++catalogLoadSeq
   // 只在第 1 页记历史，翻页不该产生新纪录
   if (pageNo === 1 && query.value.trim()) {
     bridge.searchHistory?.add(query.value.trim()).then(refreshHistory).catch(() => {})
@@ -668,12 +678,14 @@ async function runSearch(pageNo = 1) {
     const r = await bridge.catalog.search({
       keyword: query.value, lang: lang.value, limit: pageSize.value, offset: (pageNo - 1) * pageSize.value,
     })
+    if (seq !== catalogLoadSeq) return
     songs.value = r.songs
     hasMore.value = r.hasMore
     scrollListTop()
     loadCovers()
     if (!r.songs.length) notice.value = pageNo > 1 ? '没有更多了' : `没有找到「${query.value}」`
-  } catch (e) { notice.value = e.message } finally { loading.value = false }
+  } catch (e) { if (seq === catalogLoadSeq) notice.value = e.message }
+  finally { if (seq === catalogLoadSeq) loading.value = false }
 }
 
 // 歌手列表分页。后端返回的是纯数组（没有 hasMore），
@@ -753,13 +765,24 @@ async function parseShareLink() {
 }
 
 async function loadOnline(pageNo = 1) {
+  const seq = ++onlineLoadSeq
   page.value = pageNo
   loading.value = true; notice.value = ''
   try {
     const isHot = !query.value.trim()
-    const r = isHot
+    const searchOpts = () => ({ platform: onlinePlatform.value, keyword: query.value, page: pageNo, pageSize: pageSize.value, onlyMv: onlineOnlyMv.value })
+    let r = isHot
       ? await bridge.online.hot({ platform: onlinePlatform.value, page: pageNo, pageSize: pageSize.value, onlyMv: onlineOnlyMv.value })
-      : await bridge.online.search({ platform: onlinePlatform.value, keyword: query.value, page: pageNo, pageSize: pageSize.value, onlyMv: onlineOnlyMv.value })
+      : await bridge.online.search(searchOpts())
+    // 老请求后回来时直接丢弃，避免覆盖刚输入关键词的结果
+    if (seq !== onlineLoadSeq) return
+    // QQ/网易偶尔会返回 ok 但 songs 为空（限流/瞬时抖动），重试一次再判"没找到"
+    if (!isHot && r.ok && !r.songs?.length) {
+      await sleep(400)
+      if (seq !== onlineLoadSeq) return
+      r = await bridge.online.search(searchOpts())
+      if (seq !== onlineLoadSeq) return
+    }
     if (!r.ok) { notice.value = r.error || '在线搜索失败'; return }
     onlineSongs.value = r.songs
     hasMore.value = r.hasMore
@@ -770,7 +793,8 @@ async function loadOnline(pageNo = 1) {
           ? (onlineOnlyMv.value ? '该平台热榜暂无 MV，切到「搜歌」看看' : '这个平台暂时没有热门内容')
           : (onlineOnlyMv.value ? `没找到带 MV 的「${query.value}」` : `在线也没找到「${query.value}」`))
     }
-  } catch (e) { notice.value = e.message } finally { loading.value = false }
+  } catch (e) { if (seq === onlineLoadSeq) notice.value = e.message }
+  finally { if (seq === onlineLoadSeq) loading.value = false }
 }
 
 function onlineKeyOf(it) { return String(it?.platform || '') + ':' + String(it?.id || '') }
@@ -788,6 +812,8 @@ async function toggleOnlineSave(it) {
     onlineSaves.value = isOnlineSaved(it)
       ? await bridge.onlineSaves.remove(onlineKeyOf(it))
       : await bridge.onlineSaves.add(plain)
+    // 主进程会把在线收藏同步进 favorites，通知父组件刷新收藏页/计数
+    emit('changed')
   } catch { /* 忽略 */ }
 }
 
@@ -1048,7 +1074,14 @@ watch(() => props.sourceMode, (m) => {
  * 遥控器/小键盘输字麻烦，清空同样不该靠一路退格 —— 清完直接回到该页签的默认内容。
  */
 function focusSearch() {
-  nextTick(() => searchInput.value?.focus())
+  nextTick(() => {
+    const el = tab.value === 'online' ? onlineSearchInput.value : librarySearchInput.value
+    el?.focus()
+  })
+}
+
+function focusShareLink() {
+  nextTick(() => shareLinkInput.value?.focus())
 }
 
 function clearQuery() {

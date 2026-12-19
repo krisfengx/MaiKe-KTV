@@ -4,7 +4,7 @@
     <div v-if="!active" class="video-placeholder" :class="{ audio: audio }">
       <template v-if="audio">
         <!-- 音频模式：用当前封面做毛玻璃背景，避免大片纯黑 -->
-        <div v-if="song?.cover && !coverFailed" class="audio-bg" :style="{ backgroundImage: 'url(' + song.cover + ')', filter: 'blur(' + audioBgBlur + 'px) saturate(1.5) brightness(.88)', opacity: audioBgOpacity }"></div>
+        <div v-if="song?.cover && !coverFailed" class="audio-bg" :style="{ backgroundImage: coverCssUrl(song.cover), filter: 'blur(' + audioBgBlur + 'px) saturate(1.5) brightness(.88)', opacity: audioBgOpacity }"></div>
         <div v-if="song?.cover && !coverFailed" class="audio-bg-mask"></div>
         <!-- 无 MV 音频：左右分栏播放器样式（左：唱片+封面/歌名，右：滚动歌词） -->
         <div class="audio-player" :class="{ full: fullscreen, single: !showLyrics }" :style="{ '--lyric-scale': lyricFontScale, '--vinyl-scale': vinylScale }">
@@ -89,6 +89,10 @@ const emit = defineEmits(['openLan', 'seekLine'])
 // 封面加载失败时显示唱片占位图标，而不是把 img 隐藏后留一个黑盘
 const coverFailed = ref(false)
 watch(() => props.song?.cover, () => { coverFailed.value = false })
+// 本地封面路径可能含空格/括号（如 "歌名 (Live).jpg"），CSS url() 必须加引号，否则背景图整条失效
+function coverCssUrl(u) {
+  return 'url("' + String(u || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '")'
+}
 const qrUrl = computed(() => (props.lanInfo?.running ? `http://127.0.0.1:${props.lanInfo.port}/api/qr.svg` : ''))
 /** 音频播放器右侧歌词窗口：按可用高度自适应行数，当前行始终居中 */
 const lyricSideRef = ref(null)

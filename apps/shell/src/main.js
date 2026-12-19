@@ -142,6 +142,10 @@ let statusTimer = null;
 let currentSong = null;
 let currentEntryId = null;
 let advancing = false;
+// 每次切歌生成新 token；旧流程的 finally 不能清掉新流程的 advancing
+let advanceToken = 0;
+// 正在准备（解析/下载/合流）但还没交给播放器当前曲目，切歌时要能取消它
+let preparingSong = null;
 
 // 在线媒体任务去重表。
 //
@@ -150,6 +154,8 @@ let advancing = false;
 // resolveJobs 只负责“拿到可播地址”，downloadJobs 负责“整段落盘”；播放只等前者。
 const onlineResolveJobs = new Map();
 const onlineDownloadJobs = new Map();
+// 每个在线下载任务对应的 AbortController，用于"切歌/立即唱"时取消正在合流的片源
+const onlineDownloadControllers = new Map();
 // 在线任务的可视化状态：按 songId 记录解析、下载、完成、失败。
 // 已点列表通过 queue:list 轮询拿到它，不再出现“点了以后一直没反馈”。
 const onlineTaskStates = new Map();
@@ -345,6 +351,22 @@ function startClickWatcher() {
   }, 50);
 }
 
+/**
+ * 播放中断恢复时重新取流。
+ * 在线曲目必须走在线平台解析（含跨平台兜底），不能落到 maidong 的
+ * ktvApi.resolvePlayUrl —— 用户没配取流服务时会误报“没有可用的取流服务”。
+ */
+async function resolveSupervisorUrl(song) {
+  if (song?.playSource === 'online' || song?.platform || song?.originPlatform) {
+    const cached = findOnlineCache(song);
+    if (cached) return { url: cached.path, isStream: false, online: true };
+    const prepared = await resolveOnlineResourceCached(song, { announce: false });
+    if (!prepared?.ok) throw new Error(prepared?.message || prepared?.error || '在线取流失败');
+    return { ...(prepared.resolved || {}), isStream: true, online: true };
+  }
+  return ktvApi.resolvePlayUrl(song);
+}
+
 function startPlayer() {
   const parentHwnd = hwndFromBuffer(win.getNativeWindowHandle());
   surface = new VideoSurface(parentHwnd, { scaleFactor: currentScaleFactor() });
@@ -353,7 +375,7 @@ function startPlayer() {
   // 先建监管器（buildPlayer 注册事件时会用到它），再建播放器
   supervisor = new PlaybackSupervisor({
     player: null,
-    resolveUrl: (song) => ktvApi.resolvePlayUrl(song),
+    resolveUrl: (song) => resolveSupervisorUrl(song),
     notify: (n) => notify(n.text, n.kind === 'ok' ? 'ok' : 'warn'),
   });
   player = buildPlayer();
@@ -591,7 +613,7 @@ async function songFromEntry(entry) {
     originPlatform: entry.originPlatform || '', originId: entry.originId || '',
     lyricUrl: entry.lyricUrl || '', requiresVip: entry.requiresVip === true,
     playMode: entry.playMode || (entry.mvId ? 'mv' : 'audio'),
-    cover: entry.cover, duration: entry.duration, artist: entry.artist, title: entry.title,
+    cover: entry.cover, coverRemote: entry.coverRemote || '', duration: entry.duration, artist: entry.artist, title: entry.title,
     online: entry.online,
   };
 }
@@ -648,7 +670,7 @@ function bestCoverFor(song) {
   if (!covers) return song.cover || '';
   return covers.lookup([{
     id: song.id, name: song.name || song.title || '',
-    singer: song.singer || song.artist || '', cover: song.cover || '',
+    singer: song.singer || song.artist || '', cover: song.coverRemote || song.cover || '',
     fileBase: coverFileBaseFor(song),
   }], true)?.[song.id] || song.cover || '';
 }
@@ -907,21 +929,6 @@ function normalizeOnlineSong(item) {
 
 function normalizeOnlineTitle(text) {
   return String(text || '').toLowerCase().replace(/[\s()[\]【】（）_-]/g, '');
-}
-
-async function resolveNeteaseMvFallback(song, quality = 'auto') {
-  if (fallbacksDisabled()) return { ok: false, reason: 'FALLBACK_DISABLED', error: '已禁用跨平台兜底' };
-  const keyword = [song.name || song.title, song.singer || song.artist].filter(Boolean).join(' ');
-  if (!keyword) return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: '没有可用于搜索 MV 的歌名' };
-  const search = await onlinePlatforms.searchPlatform('netease', keyword, { page: 1, pageSize: 8, onlyMv: true }, {});
-  if (!search.ok || !search.songs?.length) return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: '没有找到可播放的 MV' };
-  const target = normalizeOnlineTitle(song.name || song.title);
-  const exact = search.songs.find((x) => normalizeOnlineTitle(x.title) === target);
-  const loose = search.songs.find((x) => normalizeOnlineTitle(x.title).includes(target) || target.includes(normalizeOnlineTitle(x.title)));
-  const match = exact || loose || search.songs[0];
-  if (!match?.mvId) return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: '没有找到可播放的 MV' };
-  const r = await onlinePlatforms.resolveMv(match.mvId, 'netease', { quality }, {});
-  return r.ok ? { ...r, fallbackPlatform: 'netease', neteaseSongId: match.id, neteaseTitle: match.title, neteaseArtist: match.artist } : r;
 }
 
 function safeOnlineId(value) {
@@ -1486,8 +1493,16 @@ async function downloadHlsMedia(song, resolved, kind) {
 }
 
 /** B站 4K / Hi-Res：DASH 视频流 + 音频流分别下载，再用 ffmpeg 无损合流成 mp4 */
-async function downloadDashMedia(song, resolved, kind) {
+async function downloadDashMedia(song, resolved, kind, signal) {
   // DASH 合流统一用 mkv 容器：无损封装视频流+音频流，兼容 FLAC / AAC / 杜比
+  const ac = new AbortController();
+  const abortTimer = setTimeout(() => ac.abort(), 600000);
+  const onExternalAbort = () => ac.abort();
+  if (signal) {
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  let ffProc = null;
   const finalPath = pickOnlineCachePath(song, '.mkv', kind);
   const filename = path.basename(finalPath);
   try {
@@ -1514,7 +1529,7 @@ async function downloadDashMedia(song, resolved, kind) {
       win?.webContents?.send('downloads:progress', { filename, name: song.name || filename, state: 'downloading', received: totals.got, total });
     };
     const fetchPart = async (url, dest, slot) => {
-      const res = await fetch(url, { headers, signal: AbortSignal.timeout(600000) });
+      const res = await fetch(url, { headers, signal: ac.signal });
       if (!res.ok || !res.body) throw new Error('缓存下载失败 HTTP ' + res.status);
       const total = Number(res.headers.get('content-length')) || 0;
       totals[slot] = total;
@@ -1541,14 +1556,19 @@ async function downloadDashMedia(song, resolved, kind) {
       }
       if (total > 0 && received !== total) throw new Error(`缓存不完整: ${received}/${total}`);
     };
+    if (signal?.aborted) throw new Error('下载已取消');
     await fetchPart(resolved.dashVideoUrl, vPart, 'video');
+    if (signal?.aborted) throw new Error('下载已取消');
     await fetchPart(resolved.dashAudioUrl, aPart, 'audio');
+    if (signal?.aborted) throw new Error('下载已取消');
     updateOnlineTask(song, { phase: 'downloading', filename, kind, received: totals.got, total: totals.video + totals.audio, percent: 95, error: '' });
     const ff = separator.resolveFfmpeg();
     await new Promise((resolve, reject) => {
       const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', vPart, '-i', aPart,
         '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-f', 'matroska', muxPart];
       const p = spawn(ff, args, { windowsHide: true });
+      ffProc = p;
+      if (signal) signal.addEventListener('abort', () => { try { p.kill(); } catch { /* 忽略 */ } }, { once: true });
       let err = '';
       p.stderr.on('data', (d) => { err += d.toString(); if (err.length > 20000) err = err.slice(-20000); });
       p.on('error', reject);
@@ -1558,20 +1578,31 @@ async function downloadDashMedia(song, resolved, kind) {
     for (const f of [vPart, aPart]) { try { fs.rmSync(f, { force: true }); } catch { /* 忽略 */ } }
     writeOnlineCacheMeta(finalPath, song, resolved, kind);
     const total = totals.video + totals.audio || totals.got;
+    clearTimeout(abortTimer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
     updateOnlineTask(song, { phase: 'done', filename, kind, received: total, total, percent: 100, cached: true, error: '' });
     win?.webContents?.send('downloads:progress', { filename, name: song.name || filename, state: 'done', received: total, total });
     return { ok: true, path: finalPath, filename, kind };
   } catch (e) {
+    clearTimeout(abortTimer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+    try { ffProc?.kill(); } catch { /* 忽略 */ }
     for (const f of [vPart, aPart, muxPart]) { try { fs.rmSync(f, { force: true }); } catch { /* 忽略 */ } }
-    updateOnlineTask(song, { phase: 'failed', filename, kind, received: 0, total: 0, error: e.message });
-    win?.webContents?.send('downloads:progress', { filename, name: song.name || filename, state: 'failed', received: 0, total: 0, error: e.message });
+    const cancelled = !!signal?.aborted;
+    if (cancelled) {
+      updateOnlineTask(song, { phase: 'queued', filename, kind, error: '' });
+      win?.webContents?.send('downloads:progress', { filename, name: song.name || filename, state: 'queued', received: 0, total: 0, error: '' });
+    } else {
+      updateOnlineTask(song, { phase: 'failed', filename, kind, received: 0, total: 0, error: e.message });
+      win?.webContents?.send('downloads:progress', { filename, name: song.name || filename, state: 'failed', received: 0, total: 0, error: e.message });
+    }
     throw e;
   }
 }
 
-async function downloadOnlineMedia(song, resolved, kind) {
+async function downloadOnlineMedia(song, resolved, kind, signal) {
   if (resolved?.needsMerge && resolved.dashVideoUrl && resolved.dashAudioUrl) {
-    return downloadDashMedia(song, resolved, kind);
+    return downloadDashMedia(song, resolved, kind, signal);
   }
   // HLS（m3u8 分段）：缓存开启时下载分片并合并成本地文件；关闭时交给播放器在线播。
   if (isHlsUrl(resolved.url)) {
@@ -1908,6 +1939,160 @@ async function resolveKuwoAudioFallback(song) {
     : r;
 }
 
+/** 轻量探测直链是否真的可播：QQ 的 vkey 有时会返回 404，不能只看 resolveAudio 的 ok。 */
+async function probeMediaUrl(url, headers = {}) {
+  if (!/^https?:\/\//i.test(String(url || ''))) return false;
+  try {
+    const h = { Range: 'bytes=0-0' };
+    if (headers.referrer) h.Referer = headers.referrer;
+    if (headers.userAgent) h['User-Agent'] = headers.userAgent;
+    const res = await fetch(url, { headers: h, signal: AbortSignal.timeout(6000) });
+    try { await res.body?.cancel?.(); } catch { /* 忽略 */ }
+    return res.ok || res.status === 206;
+  } catch { return null; }   // null = 探测失败（网络/超时），不据此否定直链
+}
+
+/** QQ 直链不可用时的 B站兜底音频（按歌名+时长严格匹配） */
+async function resolveBiliAudioFallback(song) {
+  if (fallbacksDisabled()) return { ok: false, reason: 'FALLBACK_DISABLED', error: '已禁用跨平台兜底' };
+  const title = stripTitleBrackets(song.name || song.title || '');
+  const singer = song.singer || song.artist || '';
+  const keyword = [title, singer].filter(Boolean).join(' ');
+  if (!title) return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: '没有可用于搜索音频的歌名' };
+  let search;
+  try {
+    search = await onlinePlatforms.searchPlatform('bilibili', keyword, { page: 1, pageSize: 10 }, {});
+  } catch (e) { return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: e.message }; }
+  if (!search.ok || !search.songs?.length) return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: 'B站没有找到同曲音频' };
+  const want = Number(song.duration) || 0;
+  const candidates = (search.songs || [])
+    .filter((s) => {
+      const t = String(s.title || '').normalize('NFKC');
+      return (t.includes(title) || title.includes(t))
+        && onlinePlatforms.hasVocals(t)
+        && onlinePlatforms.durationClose(s.duration, want);
+    })
+    .sort((a, b) => onlinePlatforms.biliCandidateScore(b.title, b.duration, want)
+      - onlinePlatforms.biliCandidateScore(a.title, a.duration, want)
+      || Math.abs((Number(a.duration) || 0) - want) - Math.abs((Number(b.duration) || 0) - want));
+  const ctx = {
+    cookie: platformAuth ? await platformAuth.getCookieHeader('bilibili') : '',
+    biliQuality: state.getSettings().biliQuality || '1080',
+    biliHires: state.getSettings().biliHires !== false,
+    disableFallback: fallbacksDisabled(),
+  };
+  for (const hit of candidates) {
+    try {
+      const r = await onlinePlatforms.resolveAudio(hit.id, 'bilibili', {}, ctx);
+      if (r.ok && onlinePlatforms.durationClose(r.duration || hit.duration, want)) {
+        return { ...r, fallbackPlatform: 'bilibili', source: 'qq-bilibili', fallbackTitle: String(hit.title || '') };
+      }
+    } catch { /* 换下一个候选 */ }
+  }
+  return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: 'B站没有找到时长匹配的同曲音频' };
+}
+
+/** 搜歌模式的统一兜底顺序（B站是最后兜底，不展开分析） */
+const AUDIO_FALLBACK_ORDER = ['kuwo', 'kugou', 'netease', 'bilibili'];
+const FALLBACK_LABELS = { kuwo: '酷我', kugou: '酷狗', netease: '网易云', bilibili: 'B站' };
+
+/** 主路径已经内部兜底过时就从下一个平台继续，避免重复搜同一家 */
+function fallbackStartIndex(result) {
+  const fp = String(result?.fallbackPlatform || (String(result?.source || '').split('-')[1] || ''));
+  const idx = AUDIO_FALLBACK_ORDER.indexOf(fp);
+  return idx >= 0 ? idx + 1 : 0;
+}
+
+/** 从指定平台按同曲+时长找可播音频 */
+async function resolveAudioFromPlatform(song, platform, ctx) {
+  const title = normalizeOnlineTitle(stripTitleBrackets(song.name || song.title || ''));
+  const singer = String(song.singer || song.artist || '').trim();
+  const want = Number(song.duration) || 0;
+  if (!title) return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: '没有可用于搜索的歌名' };
+  const keyword = [title, singer].filter(Boolean).join(' ');
+  let search;
+  try { search = await onlinePlatforms.searchPlatform(platform, keyword, { page: 1, pageSize: 12 }, ctx); }
+  catch (e) { return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: e.message }; }
+  if (!search?.ok || !search.songs?.length) return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: `${FALLBACK_LABELS[platform]}没有找到同曲` };
+  const singerNorm = normalizeOnlineTitle(singer);
+  const candidates = (search.songs || [])
+    .filter((s) => {
+      const t = normalizeOnlineTitle(String(s.title || ''));
+      // B站标题常带【MV首播】/《》前缀，uploader 也不是歌手；按完整标题包含关系匹配
+      const titleHit = platform === 'bilibili'
+        ? (t.includes(title) || title.includes(t))
+        : onlinePlatforms.sameSongTitle(t, title);
+      // 歌名和歌手都必须对齐：宁可返回原错误，也绝不用翻唱/同名其他歌手的版本顶替
+      const artistHit = !singer || (platform === 'bilibili'
+        ? (String(s.artist || '').includes(singer.slice(0, 2)) || t.includes(singerNorm) || t.includes(singer.slice(0, 2)))
+        : String(s.artist || '').includes(singer.slice(0, 2)));
+      const vocalHit = platform !== 'bilibili' || onlinePlatforms.hasVocals(t);
+      const durHit = !want || onlinePlatforms.durationClose(s.duration, want);
+      return titleHit && artistHit && vocalHit && durHit;
+    })
+    .sort((a, b) => {
+      if (platform === 'bilibili') {
+        return onlinePlatforms.biliCandidateScore(b.title, b.duration, want)
+          - onlinePlatforms.biliCandidateScore(a.title, a.duration, want);
+      }
+      return Math.abs((Number(a.duration) || 0) - want) - Math.abs((Number(b.duration) || 0) - want);
+    });
+  for (const hit of candidates) {
+    try {
+      const opts = platform === 'netease'
+        ? { level: ctx.preferHighBitrate ? 'exhigh' : 'standard' }
+        : { duration: Number(hit.duration) || want, title: String(hit.title || title), artist: String(hit.artist || singer), requiresVip: false };
+      const r = await onlinePlatforms.resolveAudio(hit.id, platform, opts, ctx);
+      if (r?.ok && (!want || onlinePlatforms.durationClose(r.duration || hit.duration, want))) return r;
+    } catch { /* 换下一个候选 */ }
+  }
+  return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: `${FALLBACK_LABELS[platform]}没有找到时长匹配的同曲` };
+}
+
+/**
+ * 搜歌模式统一兜底：主平台 → 酷我 → 酷狗 → 网易云 → B站。
+ * 已内部兜底过的结果从下一家继续，不重复搜；直链探测明确 404/403 才换下一家。
+ */
+async function resolveAudioWithFullFallback(song, primary, ctx) {
+  if (fallbacksDisabled()) return primary;
+  const labels = FALLBACK_LABELS;
+  let start = 0;
+  if (primary?.ok) {
+    const playable = await probeMediaUrl(primary.url, { referrer: primary.referrer, userAgent: primary.userAgent });
+    if (playable !== false) return primary;
+    const already = String(primary.fallbackPlatform || (String(primary.source || '').split('-')[1] || ''));
+    notify(`${labels[already] || labels[song.platform] || '当前平台'}音频直链不可用，正在尝试其他平台…`, 'warn');
+    start = fallbackStartIndex(primary);
+  } else {
+    start = fallbackStartIndex(primary);
+  }
+  const lyricPlatform = song.lyricPlatform || song.platform || '';
+  const lyricId = song.lyricId || song.platformId || song.id || '';
+  for (let i = start; i < AUDIO_FALLBACK_ORDER.length; i += 1) {
+    const platform = AUDIO_FALLBACK_ORDER[i];
+    if (platform === song.platform) continue;
+    const alt = await resolveAudioFromPlatform(song, platform, ctx);
+    if (!alt?.ok) continue;
+    const playable = await probeMediaUrl(alt.url, { referrer: alt.referrer, userAgent: alt.userAgent });
+    if (playable === false) continue;
+    const actual = String(alt.fallbackPlatform || platform);
+    return {
+      ...alt,
+      source: `${song.platform || 'online'}-${actual}`,
+      fallbackPlatform: actual,
+      lyricPlatform,
+      lyricId,
+      warning: `已自动切换到${labels[actual] || FALLBACK_LABELS[actual] || actual}的同曲可播版本；歌词仍按${labels[song.platform] || '选曲平台'}原曲加载。`,
+    };
+  }
+  // 所有平台都没有「歌名+歌手」对齐的原唱：宁可明确报错，也不用翻唱/同名其他歌手顶替
+  if (primary?.reason === 'AUTH_REQUIRED' || primary?.reason === 'AUTH_EXPIRED') return primary;
+  const msg = primary?.ok
+    ? '所选平台音频直链不可用，其他平台也没有找到歌名/歌手匹配的原唱版本；未使用翻唱替代。'
+    : `所选平台无法播放（${primary?.error || '无可用音源'}），其他平台也没有找到歌名/歌手匹配的原唱版本；未使用翻唱替代。`;
+  return { ...(primary || {}), ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: msg, message: msg };
+}
+
 function onlineJobKey(song) {
   return safeOnlineId(song.platform) + ':' + safeOnlineId(song.platformId || song.id);
 }
@@ -1954,12 +2139,32 @@ function cacheOnlineMedia(song, resolved, kind) {
   }
   // key 带上 kind：同一首歌的 MV 和音频是两份不同文件，不能互相顶替
   const key = onlineJobKey(song) + ':' + kind;
-  return runOnlineJob(onlineDownloadJobs, key, () => downloadOnlineMedia(song, resolved, kind))
+  // 已有任务直接复用同一个 job/controller，不能覆盖 abort 句柄
+  if (onlineDownloadJobs.has(key)) return onlineDownloadJobs.get(key);
+  const controller = new AbortController();
+  onlineDownloadControllers.set(key, controller);
+  return runOnlineJob(onlineDownloadJobs, key, () => downloadOnlineMedia(song, resolved, kind, controller.signal))
     .then((r) => { if (r?.ok) invalidateCacheStats(); return r; })
     .catch((e) => {
-      updateOnlineTask(song, { phase: 'failed', error: e.message || '缓存失败' });
+      if (!controller.signal.aborted) updateOnlineTask(song, { phase: 'failed', error: e.message || '缓存失败' });
       throw e;
+    })
+    .finally(() => {
+      if (onlineDownloadControllers.get(key) === controller) onlineDownloadControllers.delete(key);
     });
+}
+
+/** 取消当前曲目正在进行的在线下载/合流，让切歌/立即唱能立刻生效 */
+function cancelCurrentOnlinePreparation() {
+  const song = preparingSong || currentSong;
+  if (!song) return false;
+  const kind = cacheKindForSong(song);
+  const key = onlineJobKey(song) + ':' + kind;
+  const ctrl = onlineDownloadControllers.get(key);
+  if (!ctrl || ctrl.signal.aborted) return false;
+  ctrl.abort();
+  updateOnlineTask(song, { phase: 'queued', filename: '', kind, error: '' });
+  return true;
 }
 
 /**
@@ -2034,15 +2239,11 @@ async function resolveOnlineResource(song, opts = {}) {
       // 优先走官方 GetMvUrls 接口，能拿到 480/720/1080 多档；失败再退回网页抓流
       r = await resolveQqMvViaApi(song.mvId, quality, ctx.cookie);
       if (!r?.ok) r = await resolveQqMvViaWeb(song.mvId, quality);
-      // QQ 官方 MV API 现在返回的 host+vkey 已失效（实测 403），
-      // 网页也抓不到时不要再走它多等一轮超时，直接回退网易云。
-      if (!r?.ok) {
-        const why = r?.error || r?.reason || '未知原因';
-        const fallback = await resolveNeteaseMvFallback(song, quality);
-        if (fallback.ok) {
-          r = fallback; kind = 'mv';
-          notify(`QQ MV 解析失败（${why}），已临时改用网易云 MV`, 'warn');
-        } else return r;
+      // 接口返回 ok 不代表直链可播：QQ 的 MV vkey 也会偶发 403/404。
+      // 这里探测一次，失效就如实报错；MV 不做跨平台兜底，各源只用自己的结果。
+      if (r?.ok) {
+        const playable = await probeMediaUrl(r.url, { referrer: r.referrer, userAgent: r.userAgent });
+        if (playable === false) r = { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: 'QQ MV 直链不可用' };
       }
     } else if (song.platform === 'kuwo') {
       // 酷我适配层只提供音频；MV 走网页 openapi 取官方 mp4
@@ -2056,18 +2257,11 @@ async function resolveOnlineResource(song, opts = {}) {
     if (r.ok) kind = 'mv';
     else if (r.reason === 'AUTH_REQUIRED' || r.reason === 'AUTH_EXPIRED') return r;
     else if (song.platform === 'bilibili') {
-      // B站视频解析失败时退回它的纯音频流
+      // B站视频解析失败时退回它自己的纯音频流（同源，不是跨平台兜底）
       const audio = await onlinePlatforms.resolveAudio(song.mvId || song.id, 'bilibili', {}, ctx);
       if (audio.ok) { r = audio; kind = 'audio'; }
-    } else if (song.platform !== 'netease' && song.platform !== 'qq') {
-      const why = r?.error || r?.reason || '平台不支持 MV';
-      const platName = { kuwo: '酷我', kugou: '酷狗', migu: '咪咕', qishui: '汽水', bilibili: 'B站' }[song.platform] || song.platform || '当前平台';
-      const fallback = await resolveNeteaseMvFallback(song, quality);
-      if (fallback.ok) {
-        r = fallback; kind = 'mv';
-        notify(`${platName} MV 不可用（${why}），已临时改用网易云 MV`, 'warn');
-      }
     }
+    // MV 不做跨平台兜底：解析失败就如实报错，由用户换平台/换歌
   }
   if (!r?.ok) {
     if (song.mvId) return r || { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: 'MV 地址获取失败' };
@@ -2079,17 +2273,6 @@ async function resolveOnlineResource(song, opts = {}) {
         }, ctx);
         if (own.ok) { r = own; kind = 'audio'; }
       }
-      // 未登录或网易云拿不到地址时，再回退酷我（按标题/歌手/时长匹配）
-      if (!r?.ok) {
-        const fallback = await resolveKuwoAudioFallback(song);
-        if (fallback.ok) {
-          r = fallback; kind = 'audio';
-          const wantSinger = String(song.singer || song.artist || '').split(/[、,，&/／\s]+/)[0];
-          if (fallback.kuwoArtist && wantSinger && !String(fallback.kuwoArtist).includes(wantSinger)) {
-            notify(`网易云原唱不可用，已回退酷我版本（${fallback.kuwoArtist}）`, 'warn');
-          }
-        }
-      }
     } else {
       r = await onlinePlatforms.resolveAudio(song.platformId || song.id, song.platform,
         {
@@ -2098,6 +2281,9 @@ async function resolveOnlineResource(song, opts = {}) {
         }, ctx);
       kind = 'audio';
     }
+    // 统一兜底链：主平台 → 酷我 → 酷狗 → 网易云 → B站
+    r = await resolveAudioWithFullFallback(song, r, ctx);
+    if (r?.ok) kind = 'audio';
   }
   return r?.ok ? { ok: true, resolved: r, kind } : r;
 }
@@ -2360,6 +2546,7 @@ async function resolveOnlineAndPlay(song) {
     currentSong = {
       ...song, name: song.name || '在线歌曲', playSource: 'online',
       cover: bestCoverFor(song),
+      coverRemote: /^https?:\/\//i.test(String(song.coverRemote || song.cover || '')) ? String(song.coverRemote || song.cover) : '',
       mediaKind: kind, cachedFile, quality: resolvedQuality,
       videoQuality: videoQuality || '', audioQuality: audioQuality || '',
       lyricUrl: song.lyricUrl || cachedMeta?.lyricUrl || '',
@@ -2408,7 +2595,10 @@ async function resolveOnlineAndPlay(song) {
       quality: resolved?.quality, kind, cached: !!cached,
     };
   } catch (e) {
-    updateOnlineTask(song, { phase: 'failed', error: e.message || '播放失败' });
+    // 用户主动切歌/立即唱取消下载时不要报"缓存失败"
+    if (!/下载已取消/.test(String(e?.message || ''))) {
+      updateOnlineTask(song, { phase: 'failed', error: e.message || '播放失败' });
+    }
     currentSong = null;
     return { ok: false, message: e.message };
   }
@@ -2428,7 +2618,13 @@ function waitForAdvanceIdle(timeoutMs = 8000) {
 function scheduleOnlinePlayback({ skipCurrent = false } = {}) {
   setTimeout(async () => {
     try {
-      await waitForAdvanceIdle();
+      // 立即唱只等很短时间；如果上一首卡在必须缓存的下载里，就登记插队请求，
+      // 不让用户点歌无声无息地丢掉。
+      const idle = await waitForAdvanceIdle(skipCurrent ? 1500 : 8000);
+      if (!idle && skipCurrent) {
+        await onSongFinished('skip');
+        return;
+      }
       const st = player.getStatus();
       const busy = !!st.filePath && st.stateName !== 'Ended' && st.stateName !== 'Stopped';
       if (skipCurrent && busy) await onSongFinished('skip');
@@ -2715,7 +2911,9 @@ async function playNowById(songId) {
 /** 播放队列里的下一首。队列空则停止。 */
 async function playNextInQueue() {
   if (advancing) return { ok: false, reason: 'BUSY' };
+  const token = ++advanceToken;
   advancing = true;
+  let retry = false;
   try {
     const entry = state.takeNext();
     if (!entry) {
@@ -2726,20 +2924,37 @@ async function playNextInQueue() {
     }
     currentEntryId = entry.entryId;
     const song = await songFromEntry(entry);
+    preparingSong = song;
     const r = await resolveAndPlay(song);
     if (!r.ok) {
       notify(r.message || `《${song.name}》无法播放，已跳过`);
-      advancing = false;
-      return playNextInQueue();
+      retry = true;   // 不能在 finally 前递归：finally 会把 advancing 清掉，造成并发切歌
+      return { ok: false, reason: 'RESOLVE_FAILED' };
     }
     return { ok: true, ...r };
   } finally {
-    advancing = false;
+    // token 变了说明已被"立即唱/切歌"强制接管，旧流程不能再改状态
+    if (token === advanceToken) {
+      advancing = false;
+      preparingSong = null;
+      if (retry) setTimeout(() => playNextInQueue(), 0);
+    }
   }
 }
 
 /** 一首结束（自然播完或切歌）后的收尾。 */
 async function onSongFinished(reason) {
+  // 上一首还在准备（B站 DASH 合流等长下载）时，playNextInQueue 会返回 BUSY。
+  // 这时不能把切歌请求吞掉：登记插队，等当前准备流程结束后立刻兑现。
+  if (reason === 'skip' && advancing) {
+    // 立即取消当前下载/合流，并让旧流程的 finally 失效，马上启动下一首
+    const cancelled = cancelCurrentOnlinePreparation();
+    advanceToken += 1;
+    advancing = false;
+    preparingSong = null;
+    notify(cancelled ? '已取消当前片源准备，正在切歌' : '正在切歌', 'ok');
+    return playNextInQueue();
+  }
   if (currentSong) state.markPlayed(currentSong);
   const r = await playNextInQueue();
   if (!r.ok && r.reason === 'QUEUE_EMPTY') {
@@ -2964,7 +3179,15 @@ function registerIpc() {
   ipcMain.handle('history:remove', (_e, songId) => state.removeHistory(songId));
   ipcMain.handle('history:clear', () => { state.clearHistory(); return true; });
 
-  ipcMain.handle('favorites:toggle', (_e, songId) => ({ favorite: state.toggleFavorite(songId) }));
+  ipcMain.handle('favorites:toggle', (_e, songId) => {
+    const favorite = state.toggleFavorite(songId);
+    // 从「收藏」页取消在线曲目时，同步移除在线收藏，避免两处状态不一致
+    if (!favorite) {
+      const m = /^online:([^:]+):(.+)$/.exec(String(songId || ''));
+      if (m) state.removeOnlineSave(m[1] + ':' + m[2]);
+    }
+    return { favorite };
+  });
   ipcMain.handle('favorites:list', () => state.getFavorites());
   ipcMain.handle('favorites:move', (_e, songId, delta) => state.moveFavorite(songId, delta));
   ipcMain.handle('favorites:moveTo', (_e, songId, targetId) => state.moveFavoriteTo(songId, targetId));
@@ -3846,6 +4069,7 @@ app.whenReady().then(async () => {
       try { supervisor.setSong(currentSong); } catch { /* 忽略 */ }
       pushStatus();
     }
+    if (url) { try { state.updateHistoryCover(songId, url); } catch { /* 忽略 */ } }
     try { win?.webContents?.send('covers:ready', { songId, url }); } catch { /* 销毁中 */ }
   };
   try { migrateLegacyCoverNames(); } catch { /* 迁移失败不影响启动 */ }

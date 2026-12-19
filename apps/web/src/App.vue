@@ -121,7 +121,7 @@
           @add-to-playlist="addToPlaylist"
           @add-online-to-playlist="addToPlaylist"
           @play-local="playLocal"
-          @changed="refreshCounts"
+          @changed="onSideChanged"
           @set-source-mode="setSourceMode"
           @open-auth="openAuth"
         />
@@ -353,6 +353,12 @@ async function refreshCounts() {
   } catch { /* 忽略 */ }
 }
 
+/** 侧栏数据变化：收藏/计数一起刷新（在线收藏会同步进收藏页） */
+async function onSideChanged() {
+  await refreshFavorites()
+  await refreshCounts()
+}
+
 async function orderSong(song) {
   try {
     const r = await bridge.queue.order(song.id, {})
@@ -478,6 +484,7 @@ async function playNowById(songOrId) {
 async function skipSong() {
   const r = await bridge.queue.next()
   if (r && r.reason === 'QUEUE_EMPTY') showToast('没有下一首了', 'warn', 2200)
+  else if (r && r.queued) showToast('已插队，当前片源准备完成后切歌', 'ok', 2200)
   refreshCounts()
 }
 

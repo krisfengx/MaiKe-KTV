@@ -3,7 +3,7 @@
 - 适用范围：在线源播放（音频/MV）、Bilibili 搜索与解析、歌词加载与显示
 - 最后核对：2026-12-18
 - 关键代码：
-  - `apps/shell/src/main.js`：`resolveOnlineResource` / `resolveNeteaseMvFallback` / `resolveKuwoAudioFallback` / `findCatalogOnlineCandidate`
+  - `apps/shell/src/main.js`：`resolveOnlineResource` / `resolveAudioWithFullFallback` / `resolveKuwoAudioFallback` / `findCatalogOnlineCandidate`
   - `packages/ktv-api/src/providers/platforms/bilibili.js`：`search` / `parseLink` / `resolveMv` / `resolveAudio` / `pickBiliVideo` / `pickBiliAudio`
   - `packages/ktv-api/src/providers/online-search.js`：`biliCandidateScore` / `resolveKuwoPlaceholderFallback`
   - `packages/ktv-api/src/providers/platforms/qq.js`、`qishui.js`：平台内部兜底
@@ -33,11 +33,11 @@ disableFallback: false
 
 | 选曲平台 | 解析顺序 | 失败后的处理 |
 |---|---|---|
-| QQ音乐 | 1. `resolveQqMvViaApi`（官方 `GetMvUrls`）<br>2. `resolveQqMvViaWeb`（隐藏窗口抓网页播放器地址） | 两者都失败 → `resolveNeteaseMvFallback` 找网易云同曲 MV；仍失败返回原错误 |
-| 酷我 | `resolveKuwoMvViaWeb`（`mvplay` 页拿 `vid` → `openapi/v1/www/video/playUrl` 拿 mp4） | 失败 → 网易云 MV 兜底 |
-| 网易云 | `onlinePlatforms.resolveMv` | **不跨平台兜底**，失败直接返回 |
-| 酷狗 / 咪咕 / 汽水 | `onlinePlatforms.resolveMv` | 失败 → 网易云 MV 兜底 |
-| Bilibili | `onlinePlatforms.resolveMv`（DASH 视频+音频流，按清晰度选流） | 先退回 Bilibili 自己的纯音频流 `resolveAudio`；**不跨平台找网易云 MV** |
+| QQ音乐 | 1. `resolveQqMvViaApi`（官方 `GetMvUrls`）<br>2. `resolveQqMvViaWeb`（隐藏窗口抓网页播放器地址）<br>3. `probeMediaUrl` 探测直链是否真能播 | **无跨平台兜底**，失败直接返回原错误 |
+| 酷我 | `resolveKuwoMvViaWeb`（`mvplay` 页拿 `vid` → `openapi/v1/www/video/playUrl` 拿 mp4） | **无跨平台兜底** |
+| 网易云 | `onlinePlatforms.resolveMv` | **无跨平台兜底** |
+| 酷狗 / 咪咕 / 汽水 | `onlinePlatforms.resolveMv` | **无跨平台兜底** |
+| Bilibili | `onlinePlatforms.resolveMv`（DASH 视频+音频流，按清晰度选流） | 只退回 Bilibili 自己的纯音频流 `resolveAudio`（同源，不是跨平台兜底） |
 
 补充规则：
 
@@ -46,15 +46,7 @@ disableFallback: false
 - **MV 模式不做“清晰度不足自动换源”**：设置 720/1080 但当前平台最高只有 480/720 时，保留当前平台结果，不会为了清晰度自动跳到别家（源站限制：QQ 未开 VIP 常见最高 480P，酷狗常见最高 720P，酷我常见单流约 360P）
 - Bilibili MV 失败退回纯音频时，`kind` 会从 `mv` 变成 `audio`
 
-网易云 MV 兜底 `resolveNeteaseMvFallback(song, quality)`：
-
-1. 用 `歌名 + 歌手` 搜索网易云，`onlyMv: true`，取前 8 条
-2. 标题匹配：`normalizeOnlineTitle` 去掉空格/括号/下划线后
-   - 先找完全相等
-   - 再找包含关系
-   - 都没有则取第一条
-3. 取第一条的 `mvId` 调网易云 `resolveMv`
-4. 成功时附带 `fallbackPlatform: 'netease'`、`neteaseSongId`、`neteaseTitle`、`neteaseArtist`
+> 2026-12-19 起：MV 已移除跨平台兜底。各源只解析自己的 MV，失败就如实报错；用户可自己换平台/换歌。B站 MV 失败退回自己的纯音频属于同源降级，保留。
 
 ### 1.3 音频模式兜底链
 
@@ -63,10 +55,24 @@ disableFallback: false
 | 选曲平台 | 主路径 | 失败后的兜底 |
 |---|---|---|
 | 网易云 | 已登录：`resolveAudio` 取网易云自己的音频（`preferHighBitrate` 开则 `exhigh`，否则 `standard`） | 未登录或拿不到 → `resolveKuwoAudioFallback` 按歌名+歌手+时长找酷我音频；歌手不一致会提示“已回退酷我版本（xxx）” |
-| QQ音乐 | `qq.resolveAudio`：依次尝试 `M800`(320k MP3)、`M500`(128k MP3)、`C400`、`O600`(M4A) | 全部拿不到 vkey（VIP/版权）且未禁用兜底：按同曲名+歌手搜酷我，匹配成功返回 `source: 'qq-kuwo'`，`fallbackPlatform: 'kuwo'`，**歌词仍用 QQ 官方 mid** |
-| 汽水 | `qishui.resolveAudio` 实际走网易云音频 | 网易云失败 → 酷我音频，`source: 'qishui-kuwo'`，`fallbackPlatform: 'kuwo'` |
-| 酷我 | `resolveKuwoAudioUrl`（`convert_url3`，`preferHighBitrate` 时 `br=320kmp3`） | 返回手机端占位提示时进入 `resolveKuwoPlaceholderFallback`：酷狗 → 网易云 → Bilibili（见下） |
-| 酷狗 / 咪咕 / Bilibili | 平台自己的 `resolveAudio` | 无额外跨平台兜底 |
+| QQ音乐 | `qq.resolveAudio`：依次尝试 `M800`(320k MP3)、`M500`(128k MP3)、`C400`、`O600`(M4A)，随后 `probeMediaUrl` 探测直链 | 拿不到 vkey（VIP/版权）或直链探测 403/404 且未禁用兜底：先按同曲名+歌手搜酷我（`qq-kuwo`），酷我不可用再走 B站（`qq-bilibili`），**歌词仍用 QQ 官方 mid** |
+| 汽水 | `qishui.resolveAudio` 实际走网易云音频 | 网易云失败 → 酷我音频，随后继续统一兜底链 |
+| 酷我 | `resolveKuwoAudioUrl`（`convert_url3`，`preferHighBitrate` 时 `br=320kmp3`） | 返回手机端占位提示时内部进入酷狗 → 网易云 → Bilibili；主流程继续从下一家接上 |
+| 酷狗 / 咪咕 | 平台自己的 `resolveAudio` | 进入统一兜底链 |
+
+**统一兜底链（2026-12-18 起）**：
+
+```text
+选曲平台主路径（含平台内部兜底）
+→ 酷我 → 酷狗 → 网易云 → B站
+```
+
+- 起点平台会被跳过，不回头再搜同一家
+- 主路径或平台内部已经兜底过（结果带 `fallbackPlatform` / `source: a-b`）时，从下一家继续，避免重复
+- 每一家候选都要求：标题一致 / 歌手前两字命中 / 时长接近；B站额外排除纯音乐/伴奏
+- 直链探测明确 403/404 才换下一家；网络探测失败不误判为不可播
+- 兜底结果的 `source` 记录实际链路（如 `kugou-bilibili`），`lyricPlatform/lyricId` 保持原选曲平台
+- `disableFallback=true` 时整条链关闭
 
 酷我占位回退 `resolveKuwoPlaceholderFallback` 细节：
 

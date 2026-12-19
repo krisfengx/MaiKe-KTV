@@ -20,8 +20,10 @@ function parseSong(song = {}) {
   const title = unescapeHtml(song.songname || song.songName || song.name || '');
   const id = song.hash || song.Hash || song.filehash || '';
   if (!title || !id) return null;
-  let cover = song.image || song.album_img || song.pic || '';
-  if (cover) cover = cover.replace('{size}', '300');
+  // 酷狗搜索/热榜接口把专辑封面放在 trans_param.union_cover，部分接口才给顶层 image/album_img
+  let cover = song.image || song.album_img || song.pic
+    || song.trans_param?.union_cover || song.trans_param?.cover || '';
+  if (cover) cover = String(cover).replace('{size}', '300');
   const mvId = song.mvhash && song.mvhash !== '0' ? song.mvhash : null;
   return normalizeSong({
     platform: 'kugou',

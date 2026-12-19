@@ -30,6 +30,7 @@
         @order-next="$emit('orderNext', $event)"
         @play-now="$emit('playNow', $event)"
         @favorite="$emit('favorite', $event)"
+        @changed="$emit('changed')"
         @add-to-playlist="$emit('addToPlaylist', $event)"
         @add-online-to-playlist="$emit('addOnlineToPlaylist', $event)"
         @play-local="$emit('playLocal', $event)"

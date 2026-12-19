@@ -28,6 +28,12 @@ function onlineKey(it) {
   const id = String(it?.id || '');
   return p && id ? p + ':' + id : '';
 }
+
+/** 在线收藏在「收藏」页使用的统一 id，和 QueuePanel.loadSongs() 的约定一致 */
+function onlineFavoriteId(it) {
+  const key = onlineKey(it);
+  return key ? 'online:' + key : '';
+}
 const MAX_HISTORY = 300;
 const SAVE_DEBOUNCE_MS = 400;
 
@@ -291,14 +297,22 @@ class UserState {
     if (!['auto', '480', '720', '1080'].includes(settings.onlineMvQuality)) settings.onlineMvQuality = '1080';
     // 用户要求不再自动加歌词偏移：清掉历史自动值，手动 songLyricOffsets 不受影响
     settings.autoLyricOffsets = {};
+    const onlineSaves = Array.isArray(raw.onlineSaves) ? raw.onlineSaves : [];
+    const favorites = Array.isArray(raw.favorites) ? [...raw.favorites] : [];
+    // 旧版本里在线收藏和「收藏」页是两套独立数据：在线搜到的歌点星标后只进 onlineSaves，
+    // 收藏页看不到。这里一次性把已有的在线收藏补进 favorites。
+    for (const it of onlineSaves) {
+      const id = onlineFavoriteId(it);
+      if (id && !favorites.includes(id)) favorites.unshift(id);
+    }
     return {
       version: SCHEMA_VERSION,
       queue: Array.isArray(raw.queue) ? raw.queue : [],
       history: dedupeHistory(Array.isArray(raw.history) ? raw.history : []),
-      favorites: Array.isArray(raw.favorites) ? raw.favorites : [],
+      favorites,
       playlists: (raw.playlists && typeof raw.playlists === 'object') ? raw.playlists : base.playlists,
       searchHistory: Array.isArray(raw.searchHistory) ? raw.searchHistory.slice(0, SEARCH_HISTORY_MAX) : [],
-      onlineSaves: Array.isArray(raw.onlineSaves) ? raw.onlineSaves : [],
+      onlineSaves,
       settings,
     };
   }
@@ -358,6 +372,7 @@ class UserState {
       lyricUrl: song.lyricUrl || '',
       requiresVip: song.requiresVip === true,
       cover: song.cover || '',
+      coverRemote: /^https?:\/\//i.test(String(song.coverRemote || song.cover || '')) ? String(song.coverRemote || song.cover) : '',
       duration: song.duration || 0,
       artist: song.artist || song.singer || '',
       title: song.title || song.name || '',
@@ -490,7 +505,8 @@ class UserState {
       songId: song.id,
       name: song.name || '',
       singer: song.singer || '',
-      cover: song.cover || '',
+      cover: song.coverRemote || song.cover || '',
+      coverRemote: /^https?:\/\//i.test(String(song.coverRemote || '')) ? String(song.coverRemote) : '',
       platform: song.platform || null,
       platformId: song.platformId || null,
       mvId: song.mvId || null,
@@ -506,6 +522,15 @@ class UserState {
   }
 
   getHistory() { return this.data.history.map((h) => ({ ...h })); }
+
+  /** 封面升级后同步更新「已唱」里的旧封面，避免下次从历史点歌又拿到错的图 */
+  updateHistoryCover(songId, cover) {
+    const hit = this.data.history.find((h) => h.songId === songId);
+    if (!hit || !cover || hit.cover === cover) return false;
+    hit.cover = cover;
+    this._scheduleSave();
+    return true;
+  }
   removeHistory(songId) {
     const before = this.data.history.length;
     this.data.history = this.data.history.filter((h) => h.songId !== songId);
@@ -683,6 +708,9 @@ class UserState {
       savedAt: Date.now(),
     });
     if (list.length > ONLINE_SAVE_MAX) list.length = ONLINE_SAVE_MAX;
+    // 在线收藏同时进入「收藏」页，避免用户在两个地方看到不一致的结果
+    const favId = onlineFavoriteId(it);
+    if (favId && !this.data.favorites.includes(favId)) this.data.favorites.unshift(favId);
     this._scheduleSave();
     return true;
   }
@@ -691,7 +719,9 @@ class UserState {
     const list = this.data.onlineSaves;
     const idx = list.findIndex((x) => onlineKey(x) === String(key));
     if (idx < 0) return false;
-    list.splice(idx, 1);
+    const [removed] = list.splice(idx, 1);
+    const favId = onlineFavoriteId(removed);
+    if (favId) this.data.favorites = this.data.favorites.filter((x) => x !== favId);
     this._scheduleSave();
     return true;
   }

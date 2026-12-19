@@ -67,7 +67,14 @@ class PlaybackSupervisor {
     const resumeAt = this.lastPosition;
     try {
       const resolved = await this.resolveUrl(this.song);
-      this.player.load(resolved.url, { accomp: this.song.accomp, isStream: true });
+      this.player.load(resolved.url, {
+        accomp: this.song.accomp,
+        isStream: resolved.isStream !== false,
+        online: resolved.online !== false,
+        referrer: resolved.referrer || '',
+        userAgent: resolved.userAgent || '',
+        keepSubtitles: true,
+      });
       this.player.play();
 
       const resumed = await this._seekWhenReady(resumeAt);

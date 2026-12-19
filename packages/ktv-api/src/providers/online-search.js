@@ -383,10 +383,14 @@ async function resolveKuwoPlaceholderFallback(rid, opts = {}, ctx = {}) {
     const bili = require('./platforms/bilibili');
     const bs = await bili.search(kw, { page: 1, pageSize: 10 }, {});
     // 标题命中且时长接近的候选都试一遍：第一个实际时长对不上就换下一个
+    const artistNorm = String(opts.artist || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
     const candidates = (bs.songs || [])
       .filter((s) => {
         const t = String(s.title || '').normalize('NFKC');
-        return (t.includes(title) || title.includes(t)) && hasVocals(t) && durationClose(s.duration, opts.duration);
+        const tl = t.toLowerCase().replace(/\s+/g, '');
+        // B站 uploader 不是歌手，必须从标题里确认歌手对齐，避免拿翻唱/同名其他歌手顶替
+        const artistHit = !artistNorm || tl.includes(artistNorm) || tl.includes(artistNorm.slice(0, 2));
+        return (t.includes(title) || title.includes(t)) && artistHit && hasVocals(t) && durationClose(s.duration, opts.duration);
       })
       .sort((x, y) => biliCandidateScore(y.title, y.duration, opts.duration) - biliCandidateScore(x.title, x.duration, opts.duration)
         || Math.abs((Number(x.duration) || 0) - Number(opts.duration || 0)) - Math.abs((Number(y.duration) || 0) - Number(opts.duration || 0)));

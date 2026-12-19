@@ -84,6 +84,11 @@ function pick(item) {
  * KTV 常配遥控器，不能只靠鼠标。
  */
 function onKey(e) {
+  // 菜单没显示时不能拦截全局按键：页面里有 3 个实例常驻，
+  // 否则输入框里的空格/回车/方向键会被 preventDefault，表现为"无法输入"。
+  if (!visible.value) return
+  const t = e?.target
+  if (t?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(String(t?.tagName || '').toUpperCase())) return
   if (e.key === 'Escape') { e.preventDefault(); close() }
   else if (e.key === 'ArrowDown') { e.preventDefault(); activeIndex.value = step(activeIndex.value, 1) }
   else if (e.key === 'ArrowUp') { e.preventDefault(); activeIndex.value = step(activeIndex.value, -1) }
