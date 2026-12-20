@@ -14,17 +14,18 @@
     font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; font-size:16px; }
   body { padding-bottom: env(safe-area-inset-bottom); }
   header { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:10px;
-    padding:12px 14px; background:rgba(11,16,22,.94); backdrop-filter:blur(8px);
-    border-bottom:1px solid var(--line); }
-  header .brand { font-weight:600; font-size:17px; }
+    padding:12px 14px; background:linear-gradient(120deg,rgba(11,16,22,.97),rgba(18,52,45,.92));
+    backdrop-filter:blur(8px); border-bottom:1px solid #1e4c40; }
+  header .brand { font-weight:700; font-size:17px; letter-spacing:.5px; }
   header .spacer { flex:1; }
   header .dot { width:8px; height:8px; border-radius:50%; background:#3d4c5c; }
   header .dot.on { background:var(--focus); box-shadow:0 0 8px var(--focus); }
 
   .wrap { padding:12px 12px 24px; max-width:720px; margin:0 auto; }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:12px;
-    padding:12px 14px; margin-bottom:12px; }
-  .now .label { font-size:12px; color:var(--dim); }
+    padding:12px 14px; margin-bottom:12px; box-shadow:0 8px 24px rgba(0,0,0,.18); }
+  .now { border-color:#24584a; background:linear-gradient(160deg,#16231f,#151d27 58%); }
+  .now .label { font-size:12px; color:var(--dim); letter-spacing:.5px; }
   .now .title { font-size:19px; font-weight:600; margin-top:4px; word-break:break-all; }
   .now .singer { font-size:13px; color:var(--dim); margin-top:3px; }
   .now .bar { height:4px; background:var(--panel2); border-radius:2px; margin-top:10px; overflow:hidden; }
@@ -35,6 +36,24 @@
   .now .ctrl .volwrap { display:flex; align-items:center; gap:6px; flex:1; min-width:0; }
   .now .ctrl .volicon { font-size:14px; flex:none; }
   .now .ctrl input[type=range] { flex:1; min-width:0; accent-color:var(--focus); }
+  .now .pitch { display:flex; align-items:center; gap:6px; margin-top:8px;
+    font-size:12px; color:var(--dim); }
+  .now .pitch button { padding:6px 10px; font-size:13px; }
+  .now .pitch .val { min-width:64px; text-align:center; font-size:13px; color:var(--text); }
+
+  .lyrics { background:linear-gradient(180deg,#101b24,#151d27); border-color:#1f3a4d; }
+  .lyrics-head { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--dim); }
+  .lyrics-head .spacer { flex:1; }
+  .lyrics-head button { padding:5px 10px; font-size:12px; }
+  .lyrics-body { min-height:104px; display:flex; flex-direction:column; justify-content:center;
+    gap:7px; padding:10px 2px; text-align:center; }
+  .lyrics-line { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .lyrics-line.prev { font-size:13px; color:var(--dim); opacity:.65; }
+  .lyrics-line.cur { font-size:20px; font-weight:600; color:#eafff9;
+    text-shadow:0 0 18px rgba(39,204,164,.25); }
+  .lyrics-line.next { font-size:14px; color:var(--dim); }
+  .lyrics-tools { display:flex; gap:6px; margin-top:4px; }
+  .lyrics-tools button { flex:1; padding:8px 6px; font-size:12px; }
 
   .searchbar { display:flex; gap:8px; }
   input[type=search] { flex:1; min-width:0; background:var(--panel2); color:var(--text);
@@ -94,6 +113,28 @@
       <span class="volwrap"><span class="volicon">🔊</span>
         <input id="vol" type="range" min="0" max="150" value="80"></span>
     </div>
+    <div class="pitch">
+      <span>升降调</span>
+      <button id="btnPitchDown" title="降 1 个半音">−</button>
+      <span class="val" id="pitchVal">原调</span>
+      <button id="btnPitchUp" title="升 1 个半音">＋</button>
+      <button id="btnPitchReset" title="恢复原调">复位</button>
+    </div>
+  </div>
+
+  <div class="card lyrics" id="lyricsCard">
+    <div class="lyrics-head">
+      <span>歌词</span>
+      <span class="spacer"></span>
+      <span id="lyricOffsetVal">偏移 0ms</span>
+      <button id="btnLyricToggle" title="显示 / 隐藏歌词">隐藏</button>
+    </div>
+    <div class="lyrics-body" id="lyricLines"><div class="empty">暂无歌词</div></div>
+    <div class="lyrics-tools">
+      <button id="btnLyricEarlier" title="歌词提前 0.5 秒">提前</button>
+      <button id="btnLyricLater" title="歌词延后 0.5 秒">延后</button>
+      <button id="btnLyricOffsetReset" title="偏移复位">偏移复位</button>
+    </div>
   </div>
 
   <div class="searchbar">
@@ -120,6 +161,9 @@
   var hasMore = false;
   var lastQueue = [];
   var PAGE = 20;
+  var lastTime = 0, lastOffset = 0;
+  var lyricsData = null, lyricsSongId = '';
+  var lyricsVisible = localStorage.getItem('ktv-lyrics') !== '0';
 
   function $(id) { return document.getElementById(id); }
   function api(path, opts) {
@@ -143,6 +187,76 @@
     });
   }
 
+  // ── 歌词 ──────────────────────────────────────────────────
+  function parseLrc(text) {
+    var out = [];
+    String(text || '').split(/\r?\n/).forEach(function (line) {
+      var m = /^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$/.exec(line.trim());
+      if (!m) return;
+      var frac = m[3] ? Number(m[3]) / Math.pow(10, String(m[3]).length) : 0;
+      var t = (Number(m[1]) * 60 + Number(m[2]) + frac) * 1000;
+      out.push({ time: Math.round(t), text: m[4].trim() });
+    });
+    return out.sort(function (a, b) { return a.time - b.time; });
+  }
+
+  function lineText(line) {
+    if (!line) return '';
+    if (line.text) return String(line.text);
+    if (Array.isArray(line.words)) return line.words.map(function (w) { return w.text || ''; }).join('');
+    return '';
+  }
+
+  function loadLyrics(songId) {
+    if (!songId || songId === lyricsSongId) return;
+    lyricsSongId = songId;
+    lyricsData = null;
+    renderLyrics();
+    api('/api/lyrics?songId=' + encodeURIComponent(songId)).then(function (r) {
+      if (!r.ok || lyricsSongId !== songId) { renderLyrics(); return; }
+      var lines = Array.isArray(r.words) && r.words.length ? r.words : parseLrc(r.lrc);
+      lyricsData = { lines: lines, source: r.source || '' };
+      renderLyrics();
+    }).catch(function () { renderLyrics(); });
+  }
+
+  function renderLyrics() {
+    if (!lyricsVisible) return;
+    var box = $('lyricLines');
+    $('lyricOffsetVal').textContent = '偏移 ' + (lastOffset > 0 ? '+' : '') + lastOffset + 'ms';
+    var lines = (lyricsData && lyricsData.lines) || [];
+    if (!lines.length) {
+      box.innerHTML = '<div class="empty">' + (lyricsSongId ? '暂无歌词' : '等待播放…') + '</div>';
+      return;
+    }
+    var at = (Number(lastTime) || 0) + (Number(lastOffset) || 0);
+    var idx = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if ((Number(lines[i].time) || 0) <= at) idx = i; else break;
+    }
+    if (idx < 0) idx = 0;
+    var html = '';
+    if (idx > 0) html += '<div class="lyrics-line prev">' + esc(lineText(lines[idx - 1])) + '</div>';
+    html += '<div class="lyrics-line cur">' + esc(lineText(lines[idx])) + '</div>';
+    if (lines[idx + 1]) html += '<div class="lyrics-line next">' + esc(lineText(lines[idx + 1])) + '</div>';
+    box.innerHTML = html;
+  }
+
+  function applyLyricsVisibility() {
+    $('lyricsCard').style.display = lyricsVisible ? '' : 'none';
+    $('btnLyricToggle').textContent = lyricsVisible ? '隐藏' : '显示';
+    restartPolling();
+    renderLyrics();
+  }
+
+  var pollTimer = null;
+  function restartPolling() {
+    clearInterval(pollTimer);
+    pollTimer = setInterval(function () {
+      if (!document.hidden) refreshStatus();
+    }, lyricsVisible ? 800 : 3000);
+  }
+
   // ── 状态：正在播放 + 已点队列 ──
   function renderStatus(s) {
     var song = s.song || {};
@@ -152,14 +266,21 @@
     $('nowBar').style.width = pct + '%';
     $('nowTime').textContent = fmt(s.time);
     $('nowLen').textContent = fmt(s.length);
+    lastTime = Number(s.time) || 0;
+    lastOffset = Number(s.lyricOffsetMs) || 0;
     $('dot').className = 'dot' + (s.playing ? ' on' : '');
     $('btnToggle').textContent = s.playing ? '暂停' : '播放';
     $('btnNext').disabled = !s.hasNext;
+    var pitch = Number(s.pitch) || 0;
+    $('pitchVal').textContent = pitch === 0 ? '原调'
+      : (pitch > 0 ? '升 ' : '降 ') + Math.abs(pitch) + ' 半音';
     if (typeof s.volume === 'number' && document.activeElement !== $('vol')) $('vol').value = s.volume;
     lastQueue = s.queue || [];
     $('qlen').textContent = lastQueue.length ? ('已点 ' + lastQueue.length + ' 首') : '';
     if (tab === 'queue') renderQueue();
     else markOrdered();
+    loadLyrics(song.id || '');
+    renderLyrics();
   }
 
   /** 曲库/搜索结果里把"已点"的标出来并禁用，避免重复点 */
@@ -199,7 +320,8 @@
         + '<span class="idx">' + (q.status === 'playing' ? '▶' : (i + 1)) + '</span>'
         + '<div class="info"><div class="name">' + esc(q.name) + '</div>'
         + '<div class="meta">' + esc(q.singer || '—') + (q.status === 'playing' ? ' · 正在唱' : '') + '</div></div>'
-        + (q.status === 'playing' ? '<span class="badge">播放中</span>' : '')
+        + (q.status === 'playing' ? '<span class="badge">播放中</span>'
+          : '<button data-top="' + esc(q.entryId) + '">置顶</button>')
         + '</div>';
     }).join('');
     $('list').innerHTML = html;
@@ -273,6 +395,21 @@
     });
   }
 
+  function topEntry(entryId, btn) {
+    btn.disabled = true;
+    api('/api/top', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entryId: entryId }),
+    }).then(function (r) {
+      if (r.ok) { toast('已置顶'); refreshStatus(); }
+      else { btn.disabled = false; toast(r.error || '置顶失败', 1); }
+    }).catch(function (e) {
+      btn.disabled = false;
+      toast('置顶失败：' + e.message, 1);
+    });
+  }
+
   /** 播放控制：只发"点了不会出事"的动作 */
   function control(action, value) {
     return api('/api/control', {
@@ -283,6 +420,8 @@
       if (!r.ok) toast(r.error || '操作失败', 1);
       else if (action === 'next') toast('已切歌');
       else if (action === 'replay') toast('从头重唱');
+      else if (action === 'pitch' || action === 'pitchDelta') toast('已调整升降调');
+      else if (action === 'lyricOffsetDelta' || action === 'lyricOffsetReset') toast('已调整歌词偏移');
       refreshStatus();
       return r;
     }).catch(function (e) { toast('操作失败：' + e.message, 1); });
@@ -304,6 +443,8 @@
 
   // ── 事件 ──
   $('list').addEventListener('click', function (e) {
+    var t = e.target.closest ? e.target.closest('button[data-top]') : null;
+    if (t) { topEntry(t.getAttribute('data-top'), t); return; }
     var b = e.target.closest ? e.target.closest('button[data-order]') : null;
     if (b) order(b.getAttribute('data-order'), b);
   });
@@ -312,6 +453,17 @@
   $('btnToggle').addEventListener('click', function () { control('toggle'); });
   $('btnNext').addEventListener('click', function () { control('next'); });
   $('btnReplay').addEventListener('click', function () { control('replay'); });
+  $('btnPitchDown').addEventListener('click', function () { control('pitchDelta', -1); });
+  $('btnPitchUp').addEventListener('click', function () { control('pitchDelta', 1); });
+  $('btnPitchReset').addEventListener('click', function () { control('pitch', 0); });
+  $('btnLyricToggle').addEventListener('click', function () {
+    lyricsVisible = !lyricsVisible;
+    localStorage.setItem('ktv-lyrics', lyricsVisible ? '1' : '0');
+    applyLyricsVisibility();
+  });
+  $('btnLyricEarlier').addEventListener('click', function () { control('lyricOffsetDelta', -500); });
+  $('btnLyricLater').addEventListener('click', function () { control('lyricOffsetDelta', 500); });
+  $('btnLyricOffsetReset').addEventListener('click', function () { control('lyricOffsetReset'); });
   // 音量拖动很频繁，松手才发，避免刷接口
   $('vol').addEventListener('change', function () { control('volume', Number(this.value)); });
   $('btnMore').addEventListener('click', function () {
@@ -322,10 +474,10 @@
     tabs[i].addEventListener('click', function () { setTab(this.getAttribute('data-tab')); });
   }
 
-  // 首屏 + 轮询（页面在后台时停掉，省电）
+  // 首屏 + 轮询（页面在后台时停掉，省电；歌词打开时 800ms，否则 3s）
+  applyLyricsVisibility();
   refreshStatus();
   loadHot(false);
-  setInterval(function () { if (!document.hidden) refreshStatus(); }, 3000);
 })();
 </script>
 </body>

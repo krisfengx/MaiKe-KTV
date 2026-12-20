@@ -405,6 +405,28 @@ function initDownloads() {
   downloads.isPlaying = () => !!(player && player.isPlayingNow());
 }
 
+/**
+ * 变调：主机按键、手机端控制共用同一套逻辑。
+ * - libVLC 不支持 rubberband，自动切到 mpv
+ * - 相对调整在主进程算，避免前端拿到 250ms 前的旧 pitch 连点丢步
+ * - 范围限制在 ±12 半音
+ */
+async function changePitch({ semitones, delta } = {}) {
+  if (!player.supportsPitch || !player.supportsPitch()) {
+    const st = state.getSettings();
+    if (st.playbackCore !== 'mpv') {
+      state.updateSettings({ playbackCore: 'mpv' });
+      await recreatePlayer();
+      notify('变调需要 mpv 内核，已自动切换', 'ok');
+    }
+    if (!player.supportsPitch || !player.supportsPitch()) return { ok: false, reason: 'core-not-support' };
+  }
+  const clampPitch = (v) => Math.max(-12, Math.min(12, Math.round(Number(v) || 0)));
+  const next = delta === undefined ? clampPitch(semitones) : clampPitch(player.getPitch() + (Number(delta) || 0));
+  player.setPitch(next);
+  return { ok: true, pitch: player.getPitch() };
+}
+
 // ── 局域网手机点歌 ──────────────────────────────────────────
 /**
  * 起一个 HTTP 服务给手机点歌用。端口被占用会自动往后试，
@@ -426,6 +448,14 @@ async function startLanServer() {
           time: st2.time || 0,
           length: st2.length || 0,
           volume: st2.volume || 0,
+          pitch: player.getPitch ? player.getPitch() : 0,
+          pitchSupported: !!(player.supportsPitch && player.supportsPitch()),
+          lyricOffsetMs: (() => {
+            const st3 = state.getSettings();
+            const id = currentSong?.id;
+            const manual = id && st3.songLyricOffsets ? st3.songLyricOffsets[id] : undefined;
+            return Number(manual ?? st3.lyricsOffsetMs ?? 0) || 0;
+          })(),
           hasNext: state.getQueue().some((q) => q.status === 'waiting'),
           queue: queue.map((q) => ({
             entryId: q.entryId, songId: q.songId, name: q.name, singer: q.singer, status: q.status,
@@ -453,6 +483,18 @@ async function startLanServer() {
             state.updateSettings({ volume: player.getVolume() });
             return { ok: true, volume: player.getVolume() };
           }
+          if (action === 'pitch') return changePitch({ semitones: value });
+          if (action === 'pitchDelta') return changePitch({ delta: value });
+          if (action === 'lyricOffsetDelta' || action === 'lyricOffsetReset') {
+            const st3 = state.getSettings();
+            const id = currentSong?.id;
+            if (!id) return { ok: false, error: '当前没有正在播放的歌曲' };
+            const map = { ...(st3.songLyricOffsets || {}) };
+            if (action === 'lyricOffsetReset') delete map[id];
+            else map[id] = Math.max(-10000, Math.min(10000, Math.round(Number(map[id] || 0) + (Number(value) || 0))));
+            state.updateSettings({ songLyricOffsets: map });
+            return { ok: true, offset: Number(map[id] || 0) };
+          }
           return { ok: false, error: '未知操作: ' + action };
         } catch (e) { return { ok: false, error: e.message }; }
       },
@@ -460,6 +502,29 @@ async function startLanServer() {
         const ok = state.removeFromQueue(entryId);
         if (ok && entryId === currentEntryId) await onSongFinished('removed');
         return ok;
+      },
+      topEntry: async (entryId) => !!state.moveToNext(entryId),
+      lyrics: async (songId) => {
+        const id = String(songId || '');
+        if (!id || !lyrics) return { ok: false, error: '没有可用歌词' };
+        let song = currentSong && currentSong.id === id ? currentSong : null;
+        if (!song && catalog && catalog.ready) {
+          try { song = await catalog.songById(id); } catch { /* 忽略 */ }
+        }
+        if (!song) return { ok: false, error: '找不到曲目' };
+        let lrc = lyrics.readCache(id) || '';
+        let words = lyrics.readWordsCache(id) || [];
+        const meta = lyrics.readMeta(id) || {};
+        if (!lrc) {
+          const r = await lyrics.get(song);
+          if (!r || !r.ok) return { ok: false, error: (r && r.error) || '暂无歌词' };
+          lrc = r.lrc || '';
+          words = r.words || [];
+          meta.wordLevel = !!r.wordLevel;
+          meta.source = r.source || '';
+        }
+        if (!lrc && !words.length) return { ok: false, error: '暂无歌词' };
+        return { ok: true, songId: id, lrc, words, wordLevel: meta.wordLevel === true, source: meta.source || '' };
       },
     });
   }
@@ -3906,33 +3971,9 @@ function registerIpc() {
    * 变调（半音）。只有 mpv 内核支持（rubberband 滤镜）；libVLC 3 没有变调滤波器，
    * 这时返回 false，界面会提示切内核。
    */
-  ipcMain.handle('player:setPitch', async (_e, semitones) => {
-    // libVLC 3 没有变调滤波器（只有 scaletempo 变速）。
-    // 与其让用户自己去设置里换内核，不如**自动切到 mpv** —— mpv 是默认内核、功能是超集，
-    // 而且这里的片源（解密后的 TS）本来就是 mpv 处理得最好。
-    if (!player.supportsPitch || !player.supportsPitch()) {
-      const st = state.getSettings();
-      if (st.playbackCore !== 'mpv') {
-        state.updateSettings({ playbackCore: 'mpv' });
-        await recreatePlayer();
-        notify('变调需要 mpv 内核，已自动切换', 'ok');
-      }
-      if (!player.supportsPitch || !player.supportsPitch()) return { ok: false, reason: 'core-not-support' };
-    }
-    player.setPitch(semitones);
-    return { ok: true, pitch: player.getPitch() };
-  });
-  /**
-   * 变调的**相对**调整。
-   * 界面上的 ± 按钮不能自己算 "当前值 + 1" —— 状态是 250ms 轮询推过去的，
-   * 连点两下会读到同一个过期值，结果只加 1（实测踩过）。
-   * 和 seekRelative 一样，把相对量交给主进程算。
-   */
-  ipcMain.handle('player:setPitchDelta', (_e, delta) => {
-    if (!player.supportsPitch || !player.supportsPitch()) return { ok: false, reason: 'core-not-support' };
-    player.setPitch(player.getPitch() + (Number(delta) || 0));
-    return { ok: true, pitch: player.getPitch() };
-  });
+  ipcMain.handle('player:setPitch', async (_e, semitones) => changePitch({ semitones }));
+  /** 相对调整：前端只发 ±1，当前值由主进程算，避免 250ms 状态轮询导致连点丢步。 */
+  ipcMain.handle('player:setPitchDelta', async (_e, delta) => changePitch({ delta }));
   ipcMain.handle('player:status', () => statusWithSong());
 
   // ── 窗口全屏 ──

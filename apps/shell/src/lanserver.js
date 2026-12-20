@@ -55,6 +55,8 @@ class LanServer {
    *   search: (opts:any) => Promise<any>,
    *   order: (songId:string, opts:any) => Promise<any>,
    *   removeEntry?: (entryId:string) => Promise<any>,
+   *   topEntry?: (entryId:string) => Promise<any>,
+   *   lyrics?: (songId:string) => Promise<any>,
    * }} opts
    */
   constructor(opts = {}) {
@@ -154,6 +156,10 @@ class LanServer {
       if (req.method === 'GET' && p === '/api/qr.svg') {
         return this._send(res, 200, 'image/svg+xml; charset=utf-8', this._qr());
       }
+      if (req.method === 'GET' && p === '/api/lyrics' && this.opts.lyrics) {
+        const songId = String(url.searchParams.get('songId') || '');
+        return this._json(res, await this.opts.lyrics(songId));
+      }
       if (req.method === 'POST' && p === '/api/order') {
         const body = await this._body(req);
         if (!body.songId) return this._json(res, { ok: false, error: '缺少 songId' });
@@ -167,6 +173,11 @@ class LanServer {
       if (req.method === 'POST' && p === '/api/remove' && this.opts.removeEntry) {
         const body = await this._body(req);
         const ok = await this.opts.removeEntry(String(body.entryId || ''));
+        return this._json(res, { ok: !!ok });
+      }
+      if (req.method === 'POST' && p === '/api/top' && this.opts.topEntry) {
+        const body = await this._body(req);
+        const ok = await this.opts.topEntry(String(body.entryId || ''));
         return this._json(res, { ok: !!ok });
       }
       this._json(res, { ok: false, error: '未知接口: ' + p });
