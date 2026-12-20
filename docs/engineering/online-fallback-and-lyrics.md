@@ -1,15 +1,20 @@
-# 在线换源、Bilibili 搜索排序与歌词匹配规则
+# 在线换源、Bilibili 搜索排序、封面与歌词匹配规则
 
-- 适用范围：在线源播放（音频/MV）、Bilibili 搜索与解析、歌词加载与显示
-- 最后核对：2026-12-18
+- 适用范围：在线源播放（音频/MV）、Bilibili 搜索与解析、封面缓存、歌词加载与显示
+- 最后核对：2026-12-20
 - 关键代码：
-  - `apps/shell/src/main.js`：`resolveOnlineResource` / `resolveAudioWithFullFallback` / `resolveKuwoAudioFallback` / `findCatalogOnlineCandidate`
+  - `apps/shell/src/main.js`：`resolveOnlineResource` / `resolveAudioWithFullFallback` / `resolveAudioFromPlatform` / `resolveKuwoAudioFallback` / `findCatalogOnlineCandidate` / `downloadDashMedia` / `cancelCurrentOnlinePreparation`
+  - `apps/shell/src/state.js`：队列/历史里的 `coverRemote` 与历史封面回写
+  - `apps/shell/src/covers.js`：封面缓存与升级
+  - `apps/web/src/components/VideoStage.vue`：音频舞台毛玻璃背景与 CSS `url()` 转义
+  - `apps/web/src/App.vue`：歌词模式、画面歌词切换与切歌入口
   - `packages/ktv-api/src/providers/platforms/bilibili.js`：`search` / `parseLink` / `resolveMv` / `resolveAudio` / `pickBiliVideo` / `pickBiliAudio`
-  - `packages/ktv-api/src/providers/online-search.js`：`biliCandidateScore` / `resolveKuwoPlaceholderFallback`
-  - `packages/ktv-api/src/providers/platforms/qq.js`、`qishui.js`：平台内部兜底
+  - `packages/ktv-api/src/providers/online-search.js`：`biliCandidateScore` / `hasVocals` / `resolveKuwoPlaceholderFallback`
+  - `packages/ktv-api/src/providers/platforms/qq.js`：QQ 搜索新接口 + 旧接口兜底、VIP 曲内部回退
+  - `packages/ktv-api/src/providers/platforms/kugou.js`：酷狗搜索/热榜封面字段
+  - `packages/ktv-api/src/providers/platforms/qishui.js`：平台内部兜底
   - `apps/shell/src/lyrics.js`：歌词匹配、缓存、逐字/逐行转换
   - `apps/shell/src/ass-lyrics.js`：ASS 卡拉OK字幕生成
-  - `apps/web/src/App.vue`：歌词模式与画面歌词切换
 
 ---
 
@@ -23,7 +28,7 @@
 disableFallback: false
 ```
 
-- `fallbacksDisabled()` 返回 true 时，所有跨平台兜底直接返回 `FALLBACK_DISABLED`
+- `fallbacksDisabled()` 返回 true 时不执行跨平台兜底：统一链返回主路径原结果，酷我占位回退返回 `null`
 - 平台内部的兜底（QQ/汽水/酷我占位回退）也会检查 `ctx.disableFallback`
 - 兜底成功时会通过 `notify(..., 'warn'/'ok')` 告知用户实际来源，悬停提示的「音频/歌词」也反映实际平台
 
@@ -48,6 +53,23 @@ disableFallback: false
 
 > 2026-12-19 起：MV 已移除跨平台兜底。各源只解析自己的 MV，失败就如实报错；用户可自己换平台/换歌。B站 MV 失败退回自己的纯音频属于同源降级，保留。
 
+B站 DASH 合流与中断：
+
+- `resolveMv()` 同时请求 `fnval=4048`（DASH）和 `fnval=1`（单文件 mp4）；只有同时拿到 DASH 视频流 + 音频流才返回 `needsMerge: true`
+- `downloadDashMedia()` 分别下载视频/音频，再用 ffmpeg 无损合流：
+
+  ```bash
+  ffmpeg -i video.part -i audio.part -map 0:v:0 -map 1:a:0 -c copy -f matroska output.mux.part
+  ```
+
+  输出容器是 **MKV**，不是 MP4；MKV 能无损封装 FLAC / 杜比 / AAC 等音轨
+- 合流期间点“切歌”或“立即唱”会：
+  1. 通过 `onlineDownloadControllers` 里的 `AbortController` 中止 `fetch`
+  2. `kill()` 正在运行的 ffmpeg 进程
+  3. 清理 `.part` 临时文件并把在线任务状态改回 `queued`
+  4. 用 `advanceToken` 让旧切歌流程失效，立即启动下一首
+- `advancing` 只保护队列状态切换；长下载不再无声无息吞掉切歌请求
+
 ### 1.3 音频模式兜底链
 
 入口同样在 `resolveOnlineResource`，`song.mvId` 为空或 MV 失败后进入音频分支。
@@ -55,12 +77,23 @@ disableFallback: false
 | 选曲平台 | 主路径 | 失败后的兜底 |
 |---|---|---|
 | 网易云 | 已登录：`resolveAudio` 取网易云自己的音频（`preferHighBitrate` 开则 `exhigh`，否则 `standard`） | 未登录或拿不到 → `resolveKuwoAudioFallback` 按歌名+歌手+时长找酷我音频；歌手不一致会提示“已回退酷我版本（xxx）” |
-| QQ音乐 | `qq.resolveAudio`：依次尝试 `M800`(320k MP3)、`M500`(128k MP3)、`C400`、`O600`(M4A)，随后 `probeMediaUrl` 探测直链 | 拿不到 vkey（VIP/版权）或直链探测 403/404 且未禁用兜底：先按同曲名+歌手搜酷我（`qq-kuwo`），酷我不可用再走 B站（`qq-bilibili`），**歌词仍用 QQ 官方 mid** |
+| QQ音乐 | `qq.resolveAudio`：依次尝试 `M800`(320k MP3)、`M500`(128k MP3)、`C400`、`O600`(M4A) | 拿不到 vkey（VIP/版权）时先内部按同曲名+歌手找酷我（`qq-kuwo`）；仍然失败就返回原错误，由统一兜底链继续找酷我 → 酷狗 → 网易云 → B站。歌词仍用 QQ 官方 mid |
 | 汽水 | `qishui.resolveAudio` 实际走网易云音频 | 网易云失败 → 酷我音频，随后继续统一兜底链 |
 | 酷我 | `resolveKuwoAudioUrl`（`convert_url3`，`preferHighBitrate` 时 `br=320kmp3`） | 返回手机端占位提示时内部进入酷狗 → 网易云 → Bilibili；主流程继续从下一家接上 |
 | 酷狗 / 咪咕 | 平台自己的 `resolveAudio` | 进入统一兜底链 |
 
-**统一兜底链（2026-12-18 起）**：
+QQ 搜索风控兜底：
+
+- 新版 `musicu.fcg / DoSearchForQQMusicDesktop` 偶发返回 `code: 2001`、`meta.is_filter: -12`、`song.list: []`
+- 这时 `qq.search()` 自动退回旧版：
+
+  ```text
+  https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=&p=&n=&format=json&cr=1&new_json=1
+  ```
+
+- 旧接口返回结构与 `parseSong()` 兼容，避免风控把结果误判成“没找到”
+
+**统一兜底链（2026-12-18 起，2026-12-20 收紧匹配）**：
 
 ```text
 选曲平台主路径（含平台内部兜底）
@@ -69,7 +102,18 @@ disableFallback: false
 
 - 起点平台会被跳过，不回头再搜同一家
 - 主路径或平台内部已经兜底过（结果带 `fallbackPlatform` / `source: a-b`）时，从下一家继续，避免重复
-- 每一家候选都要求：标题一致 / 歌手前两字命中 / 时长接近；B站额外排除纯音乐/伴奏
+- 每一家候选都要求：**歌名 + 歌手对齐**、时长接近
+  - 非 B站：标题一致或互相包含，歌手前 2 字命中
+  - B站：uploader 不是歌手，必须从标题中确认歌手名/前 2 字
+  - B站额外排除纯音乐/伴奏/翻唱等无人声版本
+  - 时长容差：`max(5 秒, 原时长 × 3%)`
+- **绝不用翻唱、同名其他歌手或乱七八糟的版本顶替**：没有严格匹配的候选就不采用
+- 所有平台都没有匹配原唱时返回明确错误：
+
+  ```text
+  所选平台无法播放（...），其他平台也没有找到歌名/歌手匹配的原唱版本；未使用翻唱替代。
+  ```
+
 - 直链探测明确 403/404 才换下一家；网络探测失败不误判为不可播
 - 兜底结果的 `source` 记录实际链路（如 `kugou-bilibili`），`lyricPlatform/lyricId` 保持原选曲平台
 - `disableFallback=true` 时整条链关闭
@@ -78,7 +122,7 @@ disableFallback: false
 
 1. 先找酷狗同曲（标题包含/被包含 + 歌手前 2 字命中）→ `kuwo-kugou`
 2. 再找网易云同曲（`sameSongTitle` + 歌手前 2 字）→ `kuwo-netease`
-3. 最后找 Bilibili（标题包含 + `hasVocals` 非纯音乐 + `durationClose`）→ `kuwo-bilibili`
+3. 最后找 Bilibili（标题包含 + 标题里确认歌手对齐 + `hasVocals` 非纯音乐 + `durationClose`）→ `kuwo-bilibili`
 4. 三条路都保持 `lyricPlatform: 'kuwo'`、`lyricId: rid`，即**歌词仍按酷我原曲加载**
 5. 返回结果带 `warning`，界面会提示已自动用同曲可播版本播放
 
@@ -172,17 +216,61 @@ GET https://api.bilibili.com/x/web-interface/search/type
 - `mvId = id`，`hasMv: true`
 - 解析结果直接作为在线曲目进列表/队列
 
-### 2.3 Bilibili 作为兜底音源时的候选排序
+### 2.3 Bilibili 作为兜底音源时的候选匹配与排序
 
-注意：这不是直接搜索列表的排序，而是酷我占位回退找 Bilibili 同曲音频时的内部排序。
+注意：这不是直接搜索列表的排序，而是兜底找 Bilibili 同曲音频时的内部规则。有两处入口：
 
-过滤条件：
+1. **统一兜底链** `resolveAudioFromPlatform(song, 'bilibili', ctx)`
+2. **酷我占位回退** `resolveKuwoPlaceholderFallback()` 里的 B站阶段
 
-- 标题包含/被包含
-- `hasVocals(title)`：排除纯音乐/伴奏类标题
-- `durationClose(actual, expected)`：`|差| <= max(5s, 3%)`，没时长信息时不拦
+#### 统一兜底链入口
 
-评分函数 `biliCandidateScore(title, duration, expected)`：
+搜索词：
+
+```text
+normalizeOnlineTitle(stripTitleBrackets(歌名)) + ' ' + 歌手
+page = 1, pageSize = 12
+```
+
+`normalizeOnlineTitle()` 会转小写、去空格、去括号/书名号/下划线/连字符等。
+
+每条候选必须同时通过四道硬过滤：
+
+- **标题**：`t.includes(title) || title.includes(t)`
+
+  用“完整标题包含关系”，不再用 `sameSongTitle()`，避免 `【MV首播】...《歌名》` 在第一个括号处被截断成空。
+
+- **歌手**：B站 `artist` 是 UP 主，不等于歌手，因此要求：
+  - UP 主名包含歌手前 2 字，或
+  - 归一化标题包含完整歌手名，或
+  - 归一化标题包含歌手前 2 字
+
+  没有歌手信息时不拦。
+
+- **有人声**：`hasVocals(t)` 排除：
+
+  ```text
+  伴奏 / 纯音乐 / 和声 / 无人声
+  inst / instrumental / karaoke
+  cover / 翻唱 / 串烧 / 鼓谱 / 音高测量 / 清唱 / demo / 试听
+  ```
+
+- **时长**：`durationClose(candidate.duration, expected)`，容差 `max(5 秒, 原时长 × 3%)`；没有原时长时不拦。
+
+#### 酷我占位回退入口
+
+搜索词同样是 `歌名 + 歌手`，`pageSize = 10`。
+
+硬过滤：
+
+- 标题包含/被包含（原始标题 NFKC 归一化）
+- 标题里确认歌手对齐（歌手名或前 2 字），避免拿 UP 主当歌手
+- `hasVocals`
+- `durationClose`
+
+#### 评分函数 `biliCandidateScore(title, duration, expected)`
+
+标题先做 NFKC 归一化，再按规则打分：
 
 | 条件 | 分值 |
 |---|---|
@@ -194,8 +282,16 @@ GET https://api.bilibili.com/x/web-interface/search/type
 排序：
 
 1. `biliCandidateScore` 降序
-2. 分数相同则按 `|duration - expected|` 升序
+2. 统一兜底链同分时保持搜索返回顺序；酷我占位回退再按 `|duration - expected|` 升序
 3. 依次尝试候选；`resolveAudio` 返回的实际分 P 时长还要再过一次 `durationClose`，不通过就换下一个
+
+#### 硬规则
+
+```text
+歌名 + 歌手必须对齐
+```
+
+没有同歌手候选时**不会**放宽到“同曲名、同时长的其他歌手版本”，也不会用翻唱顶替。
 
 ### 2.4 Bilibili 清晰度与音频选择
 
@@ -402,8 +498,10 @@ useWords =
 2. **Bilibili 歌词不是 B 站原生字幕**：是按标题去音乐平台匹配的；标题相同但版本不同（如 Live/剪辑）时，歌词时间轴可能对不上，需要手动偏移或导入歌词
 3. **Bilibili 歌词大多只有逐行**：酷我/咪咕等 LRC 会合成匀速字轴，绿色扫词不是真实逐字；只有 QQ QRC / 网易云 YRC / 酷狗 KRC 才是真逐字
 4. **MV 模式不做清晰度换源**：源站给不出 720/1080 就保留当前源结果，不会为了清晰度自动切平台
-5. **兜底匹配宁可失败不播错歌**：曲库歌曲在线兜底要求标题/歌手严格命中；酷我音频回退要求标题完全一致并卡时长差
-6. **来源提示是链路元数据 + 探测结果**：不是音频指纹校验；Bilibili 缓存文件会用 ffmpeg 探测真实分辨率/音频编码覆盖，其他源音质可能是平台字段或大小/时长估算
+5. **兜底匹配宁可失败不播错歌**：曲库歌曲在线兜底、统一兜底链、酷我音频回退都要求标题/歌手严格命中；没有原唱版本时明确报错，不会用翻唱或同名其他歌手顶替
+6. **QQ 搜索风控**：新版 `musicu` 搜索可能返回空列表，代码自动退回旧版 `client_search_cp`；若两版都拿不到，才按“没找到”处理
+7. **DASH 合流中可切歌**：B站 MV 合流时点切歌/立即唱会取消下载和 ffmpeg，旧流程通过 `advanceToken` 失效，不会卡住队列
+8. **来源提示是链路元数据 + 探测结果**：不是音频指纹校验；Bilibili 缓存文件会用 ffmpeg 探测真实分辨率/音频编码覆盖，其他源音质可能是平台字段或大小/时长估算
 
 ---
 
@@ -464,3 +562,39 @@ this.player.seek(resumeAt)
 - 缓存开启时，后台下载完成后会自动把当前仍在播在线流的曲目切到本地文件，并保持进度（见 `switchCurrentToLocalCache()`）
 - 缓冲超过 12 秒会触发 `buffering-stall`，交给主进程恢复，不再无限卡住
 - 歌词条在 `Buffering` 状态停止插值，避免“进度条不动、歌词还在滚”
+
+---
+
+## 7. 封面与音频舞台规则
+
+### 7.1 平台封面字段
+
+- QQ：`album.mid` 拼 `https://y.gtimg.cn/music/photo_new/T002R300x300M000%s.jpg`
+- 酷狗：搜索/热榜接口把专辑图放在 `trans_param.union_cover`（部分接口才有顶层 `image/album_img/pic`）；`parseSong()` 会取 `union_cover` 并把 `{size}` 替换成 `300`
+- 酷我 / 网易云 / 咪咕 / 汽水：使用搜索结果自带的 `cover`
+- Bilibili：搜索结果 `pic` 作为封面；作为兜底音源时通常没有独立专辑封面，优先用选曲平台自带封面
+
+### 7.2 封面缓存与升级
+
+`covers.js` 以 `songId` 为 key 缓存封面，并把远程图片落到本地：
+
+- 在线结果自带 `http(s)` 封面时，即使已有旧缓存，也会后台升级并覆盖旧图
+- 早期按歌名猜出的封面（如网易云猜《晴天》翻唱版）会被平台自带封面纠正
+- 队列条目保存 `coverRemote`（仅 `http(s)`），`markPlayed()` 优先把它写进历史，避免历史里只留下已过期的本地文件路径
+- `covers.onReady` 升级完成后会调用 `state.updateHistoryCover()` 同步更新「已唱」列表封面
+
+### 7.3 音频舞台毛玻璃背景
+
+`VideoStage.vue` 的音频模式背景用当前封面做模糊：
+
+```css
+.audio-bg { filter: blur(...) saturate(1.5) brightness(.88); }
+```
+
+内联 `background-image` 必须经过 `coverCssUrl()` 处理：
+
+```js
+'url("' + url.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '")'
+```
+
+原因：本地封面文件名可能含空格、括号或中文（如 `歌名 (Live) - 歌手.jpg`），未加引号的 CSS `url()` 会解析失败，导致背景模糊消失，但唱片里的 `<img src>` 仍正常显示。

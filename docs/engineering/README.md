@@ -13,4 +13,4 @@
 
 | 文档 | 内容 |
 |---|---|
-| [online-fallback-and-lyrics.md](online-fallback-and-lyrics.md) | 在线源换源兜底、Bilibili 搜索与候选排序、歌词匹配、逐字/逐行与 ASS 渲染规则 |
+| [online-fallback-and-lyrics.md](online-fallback-and-lyrics.md) | 在线源换源兜底、Bilibili 搜索与候选排序、封面缓存与音频舞台、歌词匹配、逐字/逐行与 ASS 渲染规则 |
