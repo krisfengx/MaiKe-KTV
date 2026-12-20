@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project is distributed for non-commercial use only. See `LICENSE` for the project license.
+This project is distributed for non-commercial use only. See `LICENSE` for the project license (PolyForm Noncommercial 1.0.0, with the MIT + NO CLAUDE License (MITNC-1.0) applied as an additional layer — see `LICENSES/MITNC-1.0.txt`).
 
 ## Maidong KTV / 麦动 KTV
 

@@ -12,11 +12,13 @@
 
 [简体中文](#) · [GitHub](https://github.com/krisfengx/MaiKe-KTV) · [Issues](https://github.com/krisfengx/MaiKe-KTV/issues) · [许可证](LICENSE) · [架构](docs/00-architecture.md) · [更新日志](CHANGELOG.md) · [工程文档](docs/engineering/README.md)
 
-![Electron](https://img.shields.io/badge/Electron-33-2F3244?style=flat-square&logo=electron&logoColor=white) ![Vue](https://img.shields.io/badge/Vue-3-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white) ![mpv](https://img.shields.io/badge/mpv-default-6C9E37?style=flat-square) ![libVLC](https://img.shields.io/badge/libVLC-fallback-7B5CB8?style=flat-square) ![License](https://img.shields.io/badge/License-%E9%9D%9E%E5%95%86%E7%94%A8-EA4C3A?style=flat-square)
+![MITNC](https://img.shields.io/badge/License-MITNC--1.0-333?style=flat-square) ![Electron](https://img.shields.io/badge/Electron-33-2F3244?style=flat-square&logo=electron&logoColor=white) ![Vue](https://img.shields.io/badge/Vue-3-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white) ![mpv](https://img.shields.io/badge/mpv-default-6C9E37?style=flat-square) ![libVLC](https://img.shields.io/badge/libVLC-fallback-7B5CB8?style=flat-square) ![License](https://img.shields.io/badge/License-%E9%9D%9E%E5%95%86%E7%94%A8-EA4C3A?style=flat-square)
 
 </div>
 
 > **非商业项目**：本项目仅供个人学习、研究、测试和非商业使用。禁止商业运营、收费使用、售卖、租赁、硬件预装、捆绑分发或提供收费技术支持。详见 [LICENSE](LICENSE)。
+>
+> **附加协议**：在非商用主协议之上叠加 [MITNC-1.0](LICENSES/MITNC-1.0.txt)（MIT + NO CLAUDE），禁止 Anthropic 及其关联方、Claude 系列产品将本作品用于训练、微调或评估。两层以更严格的非商用限制为准。
 
 ![麦可KTV 播放页](docs/screenshots/player.png)
 
@@ -58,7 +60,7 @@
 - 麦动原项目：https://gitee.com/yangyachao-X/maidong-ktv
 - 完整署名：[CREDITS.md](CREDITS.md)
 - 第三方许可证：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-- 项目许可证：[LICENSE](LICENSE)
+- 项目许可证：[LICENSE](LICENSE)（PolyForm Noncommercial 1.0.0 + 附加 [MITNC-1.0](LICENSES/MITNC-1.0.txt)）
 
 ## 技术栈
 

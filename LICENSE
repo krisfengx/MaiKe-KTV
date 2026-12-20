@@ -1,5 +1,16 @@
 Required Notice: Copyright (c) 2026 weisun23 (https://github.com/weisun23)
 
+> **叠加协议 / Additional license layer**：本项目在非商用主协议（PolyForm
+> Noncommercial 1.0.0，见下方全文）之外，额外叠加 **MIT + NO CLAUDE License
+> (MITNC-1.0)**，禁止 Anthropic 及其关联方、Claude 系列产品将本作品用于训练、
+> 微调或评估。全文见 `LICENSES/MITNC-1.0.txt`。两层协议同时适用；若条款有差异，
+> 以更严格的非商用限制为准。
+>
+> This project applies the MIT + NO CLAUDE License (MITNC-1.0) as an
+> additional layer on top of the non-commercial license below. See
+> `LICENSES/MITNC-1.0.txt`. Both layers apply; where they differ, the more
+> restrictive non-commercial terms prevail.
+
 # PolyForm Noncommercial License 1.0.0
 
 <https://polyformproject.org/licenses/noncommercial/1.0.0>
