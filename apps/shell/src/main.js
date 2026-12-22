@@ -132,6 +132,8 @@ const CATALOG_DIR = paths.catalogDir();
 /** @type {VideoSurface|null} */ let surface = null;
 /** @type {KtvPlayer|null} */ let player = null;
 /** @type {CatalogService|null} */ let catalog = null;
+/** 曲库启动 Promise：界面在启动完成前点歌/搜歌时等它，而不是直接抛"未就绪" */
+let catalogStartPromise = null;
 /** @type {PlaybackSupervisor|null} */ let supervisor = null;
 /** @type {UserState|null} */ let state = null;
 /** @type {DownloadManager|null} */ let downloads = null;
@@ -462,8 +464,8 @@ async function startLanServer() {
           })),
         };
       },
-      hot: (opts) => needCatalog().hot(opts),
-      search: (opts) => needCatalog().search(opts),
+      hot: async (opts) => (await waitCatalog()).hot(opts),
+      search: async (opts) => (await waitCatalog()).search(opts),
       order: (songId, opts) => orderSongById(songId, opts),
       /**
        * 手机端播放控制。
@@ -555,6 +557,23 @@ async function restartLanServer() {
 function needCatalog() {
   if (!catalog || !catalog.ready) throw new Error('曲库服务未就绪');
   return catalog;
+}
+
+/** 启动曲库并记录 Promise，供 waitCatalog() 等待。 */
+function startCatalog() {
+  catalogStartPromise = catalog.start();
+  catalogStartPromise.catch((err) => { console.error('[catalog] 启动失败:', err.message); });
+  return catalogStartPromise;
+}
+
+/** 等曲库真正就绪再返回；启动失败时带出 lastError。 */
+async function waitCatalog() {
+  if (catalog?.ready) return catalog;
+  if (catalogStartPromise) {
+    try { await catalogStartPromise; } catch { /* 下面统一转成可读错误 */ }
+  }
+  if (catalog?.ready) return catalog;
+  throw new Error(catalog?.lastError || '曲库服务未就绪');
 }
 
 /**
@@ -2928,7 +2947,7 @@ async function prefetchQueue() {
  * 保证去重、排队、起播、缓存的行为完全一致。
  */
 async function orderSongById(songId, opts = {}) {
-  const song = await needCatalog().songById(songId);
+  const song = await (await waitCatalog()).songById(songId);
   const r = state.addToQueue(song, opts);
   // 已在队列里就不再排一次，否则"已点"列表会出现重复条目
   if (r.duplicate) {
@@ -2954,7 +2973,7 @@ async function playNowById(songId) {
     const h = state.getHistory().find((x) => x.songId === songId);
     if (h) song = { id: h.songId, name: h.name, singer: h.singer, artist: h.artist || h.singer, title: h.title || h.name, playSource: 'online', platform: h.platform, platformId: h.platformId, mvId: h.mvId, cover: h.cover, duration: h.duration, online: true };
   }
-  if (!song) song = await needCatalog().songById(songId);
+  if (!song) song = await (await waitCatalog()).songById(songId);
   if (!song) return { ok: false, message: '找不到这首歌' };
   if (currentSong && currentSong.id === songId) {
     player.seek(0);
@@ -3056,7 +3075,7 @@ async function migrateCatalog() {
     win.webContents.send('catalog:progress', { phase: 'migrate', percent: 80, detail: '正在重启曲库服务…' });
     state.updateSettings({ catalogDir: newDir });
     catalog = new CatalogService({ dbPath: newDb });
-    await catalog.start();
+    await startCatalog();
     try { fs.unlinkSync(oldDb) } catch { /* 旧文件删除失败时保留，不影响新库 */ }
     const versionFile = path.join(currentDir, 'db_version.txt');
     if (fs.existsSync(versionFile)) {
@@ -3068,7 +3087,7 @@ async function migrateCatalog() {
     try {
       state.updateSettings({ catalogDir: currentDir === paths.catalogDir() ? null : currentDir });
       catalog = new CatalogService({ dbPath: oldDb });
-      await catalog.start();
+      await startCatalog();
     } catch { /* 保持可读错误 */ }
     return { ok: false, error: e.message };
   }
@@ -3188,16 +3207,16 @@ function registerIpc() {
     try { return { ready: true, ...(await catalog.stats()) }; }
     catch (e) { return { ready: false, error: e.message }; }
   });
-  ipcMain.handle('catalog:languages', () => needCatalog().languages());
-  ipcMain.handle('catalog:singerLetters', (_e, opts) => needCatalog().singerLetters(opts));
-  ipcMain.handle('catalog:hot', (_e, opts) => needCatalog().hot(opts));
-  ipcMain.handle('catalog:search', (_e, opts) => needCatalog().search(opts));
-  ipcMain.handle('catalog:singers', (_e, opts) => needCatalog().singers(opts));
-  ipcMain.handle('catalog:singerFacets', () => needCatalog().singerFacets());
-  ipcMain.handle('catalog:singerSongs', (_e, id, opts) => needCatalog().songsBySinger(id, opts));
+  ipcMain.handle('catalog:languages', async () => (await waitCatalog()).languages());
+  ipcMain.handle('catalog:singerLetters', async (_e, opts) => (await waitCatalog()).singerLetters(opts));
+  ipcMain.handle('catalog:hot', async (_e, opts) => (await waitCatalog()).hot(opts));
+  ipcMain.handle('catalog:search', async (_e, opts) => (await waitCatalog()).search(opts));
+  ipcMain.handle('catalog:singers', async (_e, opts) => (await waitCatalog()).singers(opts));
+  ipcMain.handle('catalog:singerFacets', async () => (await waitCatalog()).singerFacets());
+  ipcMain.handle('catalog:singerSongs', async (_e, id, opts) => (await waitCatalog()).songsBySinger(id, opts));
   /** 批量取曲目：收藏/歌单/已唱列表一次拿完，别逐首往返 */
-  ipcMain.handle('catalog:songs', (_e, ids) => needCatalog().songsByIds(ids));
-  ipcMain.handle('catalog:song', (_e, id) => needCatalog().songById(id));
+  ipcMain.handle('catalog:songs', async (_e, ids) => (await waitCatalog()).songsByIds(ids));
+  ipcMain.handle('catalog:song', async (_e, id) => (await waitCatalog()).songById(id));
 
   /** 点歌：加入队列；若当前空闲则立刻开始播第一首。 */
   ipcMain.handle('queue:order', (_e, songId, opts = {}) => orderSongById(songId, opts));
@@ -3433,7 +3452,7 @@ function registerIpc() {
       } finally {
         // 无论成功失败都重新拉起曲库服务：成功后新库立即生效，失败则继续用旧库
         catalog = new CatalogService(cfg.catalogDir ? { dbPath: path.join(cfg.catalogDir, 'muse.db') } : {});
-        try { await catalog.start(); } catch (err) { console.error('[catalog] 重启失败:', err.message); }
+        try { await startCatalog(); } catch (err) { console.error('[catalog] 重启失败:', err.message); }
       }
       notify(`曲库已更新到 ${r.version}`, "ok");
       return { ok: true, ...r };
@@ -4093,7 +4112,7 @@ app.whenReady().then(async () => {
 
   const catalogDirOverride = state.getSettings().catalogDir;
   catalog = new CatalogService(catalogDirOverride ? { dbPath: path.join(catalogDirOverride, 'muse.db') } : {});
-  catalog.start().catch((err) => { console.error('[catalog] 启动失败:', err.message); });
+  startCatalog();
 
   // 封面服务：曲库没有封面数据，按歌名+歌手去网易云查，按 songId 永久缓存
   covers = new CoverService({

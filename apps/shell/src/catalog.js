@@ -60,9 +60,15 @@ class CatalogService {
 
     // Node 22/23 需要 --experimental-sqlite，24+ 已稳定（带该标志会报未知选项）
     const tryStart = (extraArgs) => new Promise((resolve, reject) => {
+      // 不把 WorkBuddy 之类的工具注入的 NODE_OPTIONS 传给曲库子进程。
+      // 那里面是 --require=node-language-shim.cjs，对 Vite/SQLite 子进程都没意义，
+      // 还可能导致启动静默失败，最后只表现成界面上的「曲库服务未就绪」。
+      const childEnv = { ...process.env };
+      delete childEnv.NODE_OPTIONS;
+      delete childEnv.ELECTRON_RUN_AS_NODE;
       const child = spawn(this.nodeBin, [...extraArgs, SERVER_JS, '--port', '0', '--db', this.dbPath], {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env },
+        env: childEnv,
       });
       let settled = false;
       let buf = '';
