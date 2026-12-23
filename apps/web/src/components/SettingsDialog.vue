@@ -68,8 +68,10 @@
               </div>
             </div>
             <p class="hint">
-              开启后解析在线音源时优先请求高码率版本（网易云「极高」、QQ 320k MP3、酷我 320k），缓存下来的是更高质量的文件。
-              部分平台不提供码率选择；实际音质/码率会显示在播放栏的来源悬停提示里。
+              开启后优先选择 ≥320kbps 或无损伤源：QQ 优先 320k MP3，网易云取「极高」，酷我请求 320k；
+              会先跨平台寻找高码率原唱；如果所有平台都只有更低码率的原唱，则自动使用其中最佳可用音源继续播放，不会拦截。
+              B站 Hi-Res 无损是独立开关，需在「平台账号」中勾选后才会尝试；未勾选时按 B站实际返回的 AAC 音轨播放。
+              实际音质/码率会显示在播放栏的来源悬停提示里。
             </p>
 
             <div class="row">
@@ -474,11 +476,14 @@
                 <button :class="{ on: s.prefetchDepth === 1 }" @click="set('prefetchDepth', 1)">下一首</button>
                 <button :class="{ on: s.prefetchDepth === 3 }" @click="set('prefetchDepth', 3)">接下来 3 首</button>
                 <button :class="{ on: s.prefetchDepth === 5 }" @click="set('prefetchDepth', 5)">接下来 5 首</button>
+                <button :class="{ on: Number(s.prefetchDepth) < 0 }" @click="set('prefetchDepth', -1)">不限制</button>
               </div>
             </div>
             <p class="hint">
               <b>点歌后立刻把接下来要唱的几首缓存到本地</b>，轮到它们时直接读本地文件，不会再"边下边播"。
-              关掉的话就只缓存正在播的那首（更省带宽，但下一首起播可能受网络影响）。与下面的「起播方式」无关：选「立刻播」时队列预下载仍会后台进行。
+              「接下来 N 首」按等待队列最前面的 N 首计算（已缓存的也占名额），不会继续缓存后面的歌；
+              选「不限制」会缓存所有等待曲目。关掉的话就只缓存正在播的那首（更省带宽，但下一首起播可能受网络影响）。
+              与下面的「起播方式」无关：选「立刻播」时队列预下载仍会后台进行。
             </p>
 
             <div class="row">

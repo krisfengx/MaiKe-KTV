@@ -101,7 +101,9 @@ async function resolveAudio(id, opts = {}, ctx = {}) {
   const uinMatch = String(ctx.cookie || '').match(/(?:^|;\s*)uin=([^;]+)/);
   const uin = uinMatch ? decodeURIComponent(uinMatch[1]) : '0';
   try {
-    const filenames = AUDIO_FORMATS.map((f) => f.prefix + mid + f.ext);
+    // 开了「优先高码率」就只要 320k MP3，不用 128k/M4A 顶替
+    const formats = ctx?.preferHighBitrate ? AUDIO_FORMATS.slice(0, 1) : AUDIO_FORMATS;
+    const filenames = formats.map((f) => f.prefix + mid + f.ext);
     // CgiGetVkey 的 songmid/songtype/filename 必须按位置一一对应，
     // 一次请求多个格式，再按优先级挑第一个拿到 purl 的。
     const body = {
@@ -124,10 +126,10 @@ async function resolveAudio(id, opts = {}, ctx = {}) {
     const infos = Array.isArray(data.midurlinfo) ? data.midurlinfo : [];
     let picked = null;
     let pickedFmt = null;
-    for (let i = 0; i < AUDIO_FORMATS.length; i++) {
+    for (let i = 0; i < formats.length; i++) {
       const info = infos.find((x) => x && x.filename === filenames[i]) || infos[i];
       if (info && info.purl && (info.result === 0 || info.result == null)) {
-        picked = info; pickedFmt = AUDIO_FORMATS[i]; break;
+        picked = info; pickedFmt = formats[i]; break;
       }
     }
     if (!picked) {
@@ -139,17 +141,20 @@ async function resolveAudio(id, opts = {}, ctx = {}) {
         try {
           const kw = await onlineSearch.searchKuwo(`${title} ${opts.artist || ''}`.trim(),
             { page: 1, pageSize: 10 }, {});
-              const hit = (kw.songs || []).find((s) => onlineSearch.sameSongTitle(s.title, title)
-                && (!opts.artist || String(s.artist || '').includes(String(opts.artist).slice(0, 2))));
-          if (hit) {
-            const alt = await onlineSearch.resolveKuwoAudioUrl(hit.id, { duration: hit.duration, title: hit.title || opts.title || '', artist: hit.artist || opts.artist || '', cookie: ctx.kuwoCookie || '' }, ctx);
-            if (alt.ok) {
-              return {
-                ...alt, source: 'qq-kuwo', fallbackPlatform: 'kuwo', kuwoId: hit.id,
-                lyricPlatform: 'qq', lyricId: mid,
-                warning: 'QQ音乐这首需要 VIP，已自动用同曲目的可播版本播放（可能是试听）；歌词与封面仍按 QQ 官方曲目加载。',
-              };
-            }
+          // 必须排除伴奏/纯音乐/翻唱/片段，不能把「只有伴奏没有人声」的版本顶上去
+          const hits = (kw.songs || []).filter((s) => onlineSearch.sameSongTitle(s.title, title)
+            && (!opts.artist || String(s.artist || '').includes(String(opts.artist).slice(0, 2)))
+            && onlineSearch.hasVocals(s.title));
+          for (const hit of hits) {
+            const alt = await onlineSearch.resolveKuwoAudioUrl(hit.id,
+              { duration: hit.duration, title: hit.title || opts.title || '', artist: hit.artist || opts.artist || '', cookie: ctx.kuwoCookie || '' }, ctx);
+            if (!alt.ok) continue;
+            if (ctx?.preferHighBitrate && !onlineSearch.isHighBitrateAudio(alt)) continue;
+            return {
+              ...alt, source: 'qq-kuwo', fallbackPlatform: 'kuwo', kuwoId: hit.id,
+              lyricPlatform: 'qq', lyricId: mid,
+              warning: 'QQ音乐这首需要 VIP，已自动用同曲目的可播版本播放（可能是试听）；歌词与封面仍按 QQ 官方曲目加载。',
+            };
           }
         } catch { /* 回退失败保留原错误 */ }
       }

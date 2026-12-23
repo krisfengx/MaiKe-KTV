@@ -17,6 +17,8 @@
     padding:12px 14px; background:linear-gradient(120deg,rgba(11,16,22,.97),rgba(18,52,45,.92));
     backdrop-filter:blur(8px); border-bottom:1px solid #1e4c40; }
   header .brand { font-weight:700; font-size:17px; letter-spacing:.5px; }
+  header .lyric-float { padding:6px 10px; font-size:12px; border-radius:8px; }
+  header .lyric-float.off { color:var(--dim); }
   header .spacer { flex:1; }
   header .dot { width:8px; height:8px; border-radius:50%; background:#3d4c5c; }
   header .dot.on { background:var(--focus); box-shadow:0 0 8px var(--focus); }
@@ -49,9 +51,22 @@
     gap:7px; padding:10px 2px; text-align:center; }
   .lyrics-line { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .lyrics-line.prev { font-size:13px; color:var(--dim); opacity:.65; }
-  .lyrics-line.cur { font-size:20px; font-weight:600; color:#eafff9;
-    text-shadow:0 0 18px rgba(39,204,164,.25); }
-  .lyrics-line.next { font-size:14px; color:var(--dim); }
+  .lyrics-line.cur {
+    --lyric-sung: var(--lyric-color, var(--focus));
+    --lyric-unsung: #ffffff;
+    font-size:22px; font-weight:700; color:var(--lyric-sung); text-shadow:none;
+    filter:drop-shadow(1px 1px 0 rgba(0,0,0,.85))
+      drop-shadow(-1px 1px 0 rgba(0,0,0,.85))
+      drop-shadow(1px -1px 0 rgba(0,0,0,.85))
+      drop-shadow(-1px -1px 0 rgba(0,0,0,.85));
+  }
+  .lyrics-line.next { font-size:14px; color:var(--lyric-next, var(--dim)); }
+  .lyrics-line.cur .w-word {
+    color:transparent; -webkit-text-fill-color:transparent;
+    background-image:linear-gradient(90deg,
+      var(--lyric-sung) 0 var(--fill), var(--lyric-unsung) var(--fill) 100%);
+    -webkit-background-clip:text; background-clip:text;
+  }
   .lyrics-tools { display:flex; gap:6px; margin-top:4px; }
   .lyrics-tools button { flex:1; padding:8px 6px; font-size:12px; }
 
@@ -97,6 +112,7 @@
   <span class="brand">麦可KTV</span>
   <span class="spacer"></span>
   <span style="font-size:12px;color:var(--dim)" id="qlen"></span>
+  <button id="btnLyricFloat" class="lyric-float" title="显示 / 隐藏歌词">词</button>
 </header>
 
 <div class="wrap">
@@ -134,6 +150,7 @@
       <button id="btnLyricEarlier" title="歌词提前 0.5 秒">提前</button>
       <button id="btnLyricLater" title="歌词延后 0.5 秒">延后</button>
       <button id="btnLyricOffsetReset" title="偏移复位">偏移复位</button>
+      <button id="btnLyricMode" title="逐字 / 逐行 / 自动">自动</button>
     </div>
   </div>
 
@@ -162,6 +179,9 @@
   var lastQueue = [];
   var PAGE = 20;
   var lastTime = 0, lastOffset = 0;
+  var lastLyricMode = 'auto', lastLyricColor = '#27cca4', lastLyricNextColor = '#96acce';
+  var lastStatusPerf = 0, lyricPlaying = false;
+  var lyricSig = '', wordEls = [], lyricRaf = null;
   var lyricsData = null, lyricsSongId = '';
   var lyricsVisible = localStorage.getItem('ktv-lyrics') !== '0';
 
@@ -214,19 +234,76 @@
     renderLyrics();
     api('/api/lyrics?songId=' + encodeURIComponent(songId)).then(function (r) {
       if (!r.ok || lyricsSongId !== songId) { renderLyrics(); return; }
-      var lines = Array.isArray(r.words) && r.words.length ? r.words : parseLrc(r.lrc);
-      lyricsData = { lines: lines, source: r.source || '' };
+      var wordLines = Array.isArray(r.words) ? r.words : [];
+      var lrcLines = parseLrc(r.lrc);
+      var lines = wordLines.length ? wordLines : lrcLines;
+      lyricsData = {
+        lines: lines,
+        lrcLines: lrcLines,
+        wordLines: wordLines,
+        wordLevel: r.wordLevel === true,
+        source: r.source || ''
+      };
       renderLyrics();
     }).catch(function () { renderLyrics(); });
+  }
+
+  function wordSpansHtml(line) {
+    return (line.words || []).map(function (w) {
+      var start = Number(w.t) || 0;
+      var dur = Math.max(1, Number(w.d) || 0);
+      return '<span class="w-word" data-start="' + start + '" data-dur="' + dur
+        + '" style="--fill:0%">' + esc(w.text || '') + '</span>';
+    }).join('');
+  }
+
+  /** 只改 --fill，不重建 DOM；rAF 每帧调用，和桌面歌词条一样顺滑。 */
+  function updateWordProgress(at) {
+    for (var i = 0; i < wordEls.length; i++) {
+      var el = wordEls[i];
+      var start = Number(el.getAttribute('data-start')) || 0;
+      var dur = Math.max(1, Number(el.getAttribute('data-dur')) || 0);
+      var p = Math.max(0, Math.min(1, (at - start) / dur));
+      el.style.setProperty('--fill', (p * 100).toFixed(1) + '%');
+    }
+  }
+
+  function lyricTick() {
+    if (lyricsVisible && lyricPlaying && wordEls.length) {
+      var at = (Number(lastTime) || 0) + (performance.now() - lastStatusPerf) + (Number(lastOffset) || 0);
+      updateWordProgress(at);
+    }
+    lyricRaf = requestAnimationFrame(lyricTick);
+  }
+
+  function startLyricTicker() {
+    if (lyricRaf == null) lyricRaf = requestAnimationFrame(lyricTick);
+  }
+
+  function stopLyricTicker() {
+    if (lyricRaf != null) { cancelAnimationFrame(lyricRaf); lyricRaf = null; }
   }
 
   function renderLyrics() {
     if (!lyricsVisible) return;
     var box = $('lyricLines');
+    var card = $('lyricsCard');
+    card.style.setProperty('--lyric-color', lastLyricColor);
+    card.style.setProperty('--lyric-next', lastLyricNextColor);
     $('lyricOffsetVal').textContent = '偏移 ' + (lastOffset > 0 ? '+' : '') + lastOffset + 'ms';
-    var lines = (lyricsData && lyricsData.lines) || [];
+    $('btnLyricMode').textContent = lastLyricMode === 'word' ? '逐字'
+      : (lastLyricMode === 'line' ? '逐行' : '自动');
+
+    var useWords = !!(lyricsData && lyricsData.wordLines && lyricsData.wordLines.length
+      && (lastLyricMode === 'word' || (lastLyricMode === 'auto' && lyricsData.wordLevel)));
+    var lines = useWords ? lyricsData.wordLines
+      : ((lyricsData && lyricsData.lrcLines && lyricsData.lrcLines.length)
+        ? lyricsData.lrcLines : ((lyricsData && lyricsData.lines) || []));
     if (!lines.length) {
-      box.innerHTML = '<div class="empty">' + (lyricsSongId ? '暂无歌词' : '等待播放…') + '</div>';
+      if (lyricSig !== 'empty') {
+        lyricSig = 'empty'; wordEls = [];
+        box.innerHTML = '<div class="empty">' + (lyricsSongId ? '暂无歌词' : '等待播放…') + '</div>';
+      }
       return;
     }
     var at = (Number(lastTime) || 0) + (Number(lastOffset) || 0);
@@ -235,16 +312,30 @@
       if ((Number(lines[i].time) || 0) <= at) idx = i; else break;
     }
     if (idx < 0) idx = 0;
-    var html = '';
-    if (idx > 0) html += '<div class="lyrics-line prev">' + esc(lineText(lines[idx - 1])) + '</div>';
-    html += '<div class="lyrics-line cur">' + esc(lineText(lines[idx])) + '</div>';
-    if (lines[idx + 1]) html += '<div class="lyrics-line next">' + esc(lineText(lines[idx + 1])) + '</div>';
-    box.innerHTML = html;
+
+    // 同一行、同一首歌、同一模式只更新 --fill，不重建 DOM（这是卡顿的主因）
+    var sig = lyricsSongId + '|' + lastLyricMode + '|' + (useWords ? 'w' : 'l') + '|' + idx + '|' + lines.length;
+    if (sig !== lyricSig) {
+      lyricSig = sig;
+      var html = '';
+      if (idx > 0) html += '<div class="lyrics-line prev">' + esc(lineText(lines[idx - 1])) + '</div>';
+      var hasWordSpans = useWords && lines[idx].words && lines[idx].words.length;
+      html += '<div class="lyrics-line cur">'
+        + (hasWordSpans ? wordSpansHtml(lines[idx]) : esc(lineText(lines[idx]))) + '</div>';
+      if (lines[idx + 1]) html += '<div class="lyrics-line next">' + esc(lineText(lines[idx + 1])) + '</div>';
+      box.innerHTML = html;
+      wordEls = hasWordSpans ? Array.prototype.slice.call(box.querySelectorAll('.w-word')) : [];
+    }
+    updateWordProgress(at);
   }
 
   function applyLyricsVisibility() {
     $('lyricsCard').style.display = lyricsVisible ? '' : 'none';
     $('btnLyricToggle').textContent = lyricsVisible ? '隐藏' : '显示';
+    // 顶部常驻「词」按钮：歌词面板隐藏后仍能从这里打开
+    $('btnLyricFloat').classList.toggle('off', !lyricsVisible);
+    $('btnLyricFloat').title = lyricsVisible ? '隐藏歌词' : '显示歌词';
+    if (lyricsVisible) startLyricTicker(); else stopLyricTicker();
     restartPolling();
     renderLyrics();
   }
@@ -267,7 +358,12 @@
     $('nowTime').textContent = fmt(s.time);
     $('nowLen').textContent = fmt(s.length);
     lastTime = Number(s.time) || 0;
+    lastStatusPerf = performance.now();
+    lyricPlaying = !!s.playing;
     lastOffset = Number(s.lyricOffsetMs) || 0;
+    if (s.lyricMode) lastLyricMode = String(s.lyricMode);
+    if (s.lyricColor) lastLyricColor = String(s.lyricColor);
+    if (s.lyricNextColor) lastLyricNextColor = String(s.lyricNextColor);
     $('dot').className = 'dot' + (s.playing ? ' on' : '');
     $('btnToggle').textContent = s.playing ? '暂停' : '播放';
     $('btnNext').disabled = !s.hasNext;
@@ -422,6 +518,7 @@
       else if (action === 'replay') toast('从头重唱');
       else if (action === 'pitch' || action === 'pitchDelta') toast('已调整升降调');
       else if (action === 'lyricOffsetDelta' || action === 'lyricOffsetReset') toast('已调整歌词偏移');
+      else if (action === 'lyricMode') toast('已切换歌词模式');
       refreshStatus();
       return r;
     }).catch(function (e) { toast('操作失败：' + e.message, 1); });
@@ -456,14 +553,21 @@
   $('btnPitchDown').addEventListener('click', function () { control('pitchDelta', -1); });
   $('btnPitchUp').addEventListener('click', function () { control('pitchDelta', 1); });
   $('btnPitchReset').addEventListener('click', function () { control('pitch', 0); });
-  $('btnLyricToggle').addEventListener('click', function () {
+  function toggleLyrics() {
     lyricsVisible = !lyricsVisible;
     localStorage.setItem('ktv-lyrics', lyricsVisible ? '1' : '0');
     applyLyricsVisibility();
-  });
+  }
+  $('btnLyricToggle').addEventListener('click', toggleLyrics);
+  $('btnLyricFloat').addEventListener('click', toggleLyrics);
   $('btnLyricEarlier').addEventListener('click', function () { control('lyricOffsetDelta', -500); });
   $('btnLyricLater').addEventListener('click', function () { control('lyricOffsetDelta', 500); });
   $('btnLyricOffsetReset').addEventListener('click', function () { control('lyricOffsetReset'); });
+  $('btnLyricMode').addEventListener('click', function () {
+    var order = ['auto', 'word', 'line'];
+    var next = order[(order.indexOf(lastLyricMode) + 1) % order.length];
+    control('lyricMode', next);
+  });
   // 音量拖动很频繁，松手才发，避免刷接口
   $('vol').addEventListener('change', function () { control('volume', Number(this.value)); });
   $('btnMore').addEventListener('click', function () {

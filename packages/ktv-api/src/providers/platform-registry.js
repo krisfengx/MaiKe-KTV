@@ -86,4 +86,6 @@ module.exports = {
   sameSongTitle: onlineSearch.sameSongTitle,
   biliCandidateScore: onlineSearch.biliCandidateScore,
   hasVocals: onlineSearch.hasVocals,
+  parseAudioBitrate: onlineSearch.parseAudioBitrate,
+  isHighBitrateAudio: onlineSearch.isHighBitrateAudio,
 };

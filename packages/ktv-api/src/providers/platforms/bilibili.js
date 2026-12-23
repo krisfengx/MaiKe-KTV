@@ -15,6 +15,7 @@
  * ⚠️ B 站媒体 CDN 校验 Referer（必须是 https://www.bilibili.com/），直接交给 mpv 播会 403，
  * 所以 resolveMv/resolveAudio 返回 needsDownload: true，由主进程先下载到本地再播放。
  */
+const crypto = require('crypto');
 const {
   cleanKeyword, normalizeSong, okSongs, fail, noPlayable, notSupported, errorReason, fetchJson,
 } = require('./common');
@@ -45,6 +46,38 @@ async function apiJson(url, fetchImpl, userCookie = '') {
   const cookie = [String(userCookie || '').replace(/^\s*;\s*/, ''), anonCookie].filter(Boolean).join('; ');
   const headers = cookie ? { ...HEADERS, Cookie: cookie } : HEADERS;
   return fetchJson(url, { headers, fetch: fetchImpl });
+}
+
+/* B站 WBI 签名：搜索接口从 2025 起对未签名请求频繁返回 412 */
+const WBI_MIXIN_TAB = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+  37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+  22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+];
+let wbiCache = null;
+const searchCache = new Map();   // 搜索结果短缓存：B站风控抖动时复用上一次成功结果
+async function getWbiKeys(fetchImpl, userCookie = '') {
+  if (wbiCache && Date.now() - wbiCache.at < 30 * 60 * 1000) return wbiCache;
+  const json = await apiJson(`${API}/x/web-interface/nav`, fetchImpl, userCookie);
+  const img = String(json?.data?.wbi_img?.img_url || '').split('/').pop().split(/\?|\./)[0];
+  const sub = String(json?.data?.wbi_img?.sub_url || '').split('/').pop().split(/\?|\./)[0];
+  if (!img || !sub) throw new Error('没有拿到 B站 WBI 密钥');
+  const raw = img + sub;
+  wbiCache = { at: Date.now(), mixinKey: WBI_MIXIN_TAB.map((i) => raw[i]).join('') };
+  return wbiCache;
+}
+
+function wbiSign(params, mixinKey) {
+  const clean = (v) => String(v).replace(/[!'()*+,./:;<=>?@[\\\]^`{|}~]/g, '');
+  const q = Object.keys(params)
+    .sort()
+    .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(clean(params[k]))}`)
+    .join('&');
+  const wts = Math.floor(Date.now() / 1000);
+  const withTs = `${q}&wts=${wts}`;
+  const wRid = crypto.createHash('md5').update(withTs + mixinKey).digest('hex');
+  return `${withTs}&w_rid=${wRid}`;
 }
 
 function stripTags(s) {
@@ -87,16 +120,36 @@ async function search(keyword, opts = {}, ctx = {}) {
   if (!kw) return fail('请输入搜索词', 'PLATFORM_UNAVAILABLE');
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 20));
-  try {
-    const url = `${API}/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(kw)}&page=${page}&page_size=${pageSize}`;
-    const json = await apiJson(url, opts.fetch, ctx.cookie);
-    if (json.code !== 0) return fail('Bilibili 搜索失败: ' + (json.message || json.code), errorReason(json.message));
+  const params = { search_type: 'video', keyword: kw, page, page_size: pageSize };
+  const cacheKey = `${kw}|${page}|${pageSize}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.result;
+  const asSongs = (json) => {
+    if (json?.code !== 0) return null;
     const list = Array.isArray(json.data?.result) ? json.data.result.filter((x) => x.type === 'video' || x.bvid) : [];
     const songs = list.map(mapSearchItem).filter(Boolean);
-    return okSongs(songs, list.length >= pageSize && page < (json.data?.numPages || 1));
-  } catch (e) {
-    return fail('Bilibili 搜索失败: ' + e.message, errorReason(e.message));
+    if (!songs.length) return null;
+    const result = okSongs(songs, list.length >= pageSize && page < (json.data?.numPages || 1));
+    searchCache.set(cacheKey, { at: Date.now(), result });
+    if (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value);
+    return result;
+  };
+  // B站 WBI 偶发返回空/412，刷新密钥重试几次；比直接报错稳得多
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      if (attempt > 0) wbiCache = null;
+      const { mixinKey } = await getWbiKeys(opts.fetch, ctx.cookie);
+      const signed = wbiSign(params, mixinKey);
+      const r = asSongs(await apiJson(`${API}/x/web-interface/wbi/search/type?${signed}`, opts.fetch, ctx.cookie));
+      if (r) return r;
+    } catch { /* 下一次重试 */ }
   }
+  try {
+    const url = `${API}/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(kw)}&page=${page}&page_size=${pageSize}`;
+    const r = asSongs(await apiJson(url, opts.fetch, ctx.cookie));
+    if (r) return r;
+  } catch { /* 下面统一报错 */ }
+  return fail('Bilibili 搜索失败: 未返回结果', 'NO_PLAYABLE_RESOURCE');
 }
 
 async function hot(opts = {}, ctx = {}) {

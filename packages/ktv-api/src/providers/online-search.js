@@ -221,7 +221,14 @@ async function resolveNeteaseAudioUrl(songId, opts = {}, ctx = {}) {
     }
   };
   const high = await requestLevel(level);
-  // 高码率没有不等于不能播：网易云有时会直接降级返回，若它干脆不给地址就再按标准音质取一次
+  if (ctx?.preferHighBitrate) {
+    if (!high.ok) return high; // 开了高码率就不再降级到 standard
+    if (!isHighBitrateAudio(high)) {
+      return { ok: false, reason: 'NO_PLAYABLE_RESOURCE', error: '网易云未返回 320kbps 以上音源' };
+    }
+    return high;
+  }
+  // 未开高码率时：高码率没有不等于不能播，再按标准音质取一次
   if (!high.ok && level !== 'standard') return requestLevel('standard');
   return high;
 }
@@ -311,6 +318,21 @@ function isKuwoPlaceholder(url) {
 const VOCALLESS_RE = /(伴奏|纯音乐|和声|无人声|inst(?:rumental)?|karaoke|cover|翻唱|串烧|鼓谱|音高测量|清唱|demo|试听)/i;
 // B站标题常用 𝐇𝐢-𝐑𝐞𝐬 这类数学粗体字符，NFKC 归一化后才能命中 Hi-res 规则
 function hasVocals(title) { return !VOCALLESS_RE.test(String(title || '').normalize('NFKC')); }
+
+/** 从音质描述里解析 kbps；无损/杜比直接视为高于 320k。 */
+function parseAudioBitrate(result) {
+  const s = [result?.audioQuality, result?.quality, result?.bitrate]
+    .filter(Boolean).map((x) => String(x)).join(' ');
+  if (/flac|hires|hi-res|无损|lossless|杜比|dolby|atmos|母带/i.test(s)) return Infinity;
+  const m = s.match(/(\d+(?:\.\d+)?)\s*k(?:bps)?/i);
+  return m ? Number(m[1]) : null;
+}
+
+/** 「优先高码率」开启时，只有明确 >=320kbps（或无损）才算合格。 */
+function isHighBitrateAudio(result, min = 320) {
+  const br = parseAudioBitrate(result);
+  return br != null && br >= Number(min || 320);
+}
 
 /** B站候选排序：先尽量靠近搜索条目，再优先高品质音频版本（关键词统一 +100） */
 function biliCandidateScore(title, duration, expected) {
@@ -653,5 +675,7 @@ async function parseLinkKuwo(link, opts = {}, ctx = {}) {
 module.exports = {
   searchNetease, searchNeteaseMv, searchKuwo, hotNetease, hotKuwo, checkKuwoVip,
   parseLinkNetease, parseLinkKuwo,
-  resolveMvUrl, resolveNeteaseAudioUrl, resolveKuwoAudioUrl, durationClose, hasVocals, biliCandidateScore, suggestedLyricOffsetMs, cleanKeyword, unescapeHtml, baseSongTitle, sameSongTitle,
+  resolveMvUrl, resolveNeteaseAudioUrl, resolveKuwoAudioUrl, durationClose, hasVocals,
+  parseAudioBitrate, isHighBitrateAudio,
+  biliCandidateScore, suggestedLyricOffsetMs, cleanKeyword, unescapeHtml, baseSongTitle, sameSongTitle,
 };

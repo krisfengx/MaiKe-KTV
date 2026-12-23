@@ -233,7 +233,8 @@ const sourceDetailFull = computed(() => {
   else base += ' · 音质：未知'
   const d = Number(s.durationDelta)
   if (d) base += ` · 时长差${d > 0 ? '+' : ''}${d}s`
-  return s.audioTitle ? `${base} · ${s.audioTitle}` : base
+  if (s.audioTitle) base += ` · ${bili ? 'B站视频' : '音源版本'}：${s.audioTitle}`
+  return base
 })
 /** 窄侧栏里只放短标签，完整信息放 title 悬停，避免被截断成“时长差…” */
 const sourceDetail = computed(() => {

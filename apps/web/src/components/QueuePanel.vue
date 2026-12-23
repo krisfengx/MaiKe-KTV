@@ -862,7 +862,7 @@ defineExpose({ refreshAll, refreshQueue })
 .list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 10px; }
 
 .row {
-  display: grid; grid-template-columns: 40px 1fr 86px 138px;
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) 76px 154px;
   gap: 6px; align-items: center; padding: 7px 9px; margin-bottom: 3px;
   background: color-mix(in srgb, var(--panel-2) 76%, transparent);
   border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); border-radius: 8px;
@@ -911,8 +911,11 @@ defineExpose({ refreshAll, refreshQueue })
 .singer { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 12px; color: var(--dim); }
 .singer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-badge { flex: none; padding: 1px 4px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel-3); color: var(--dim-2); font-size: 9px; font-style: normal; line-height: 1.4; }
-.actions { display: flex; gap: 4px; justify-content: flex-end; }
-.actions button { display: inline-flex; align-items: center; justify-content: center; padding: 4px 7px; font-size: 12px; }
+.actions { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: nowrap; min-width: 0; }
+.actions button {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; white-space: nowrap; padding: 4px 7px; font-size: 12px;
+}
 .actions .mini { background: transparent; border-color: transparent; color: var(--dim); }
 .actions .mini:hover:not(:disabled) { color: var(--text); background: var(--btn); border-color: var(--line); }
 .mini.faved { color: var(--accent); border-color: var(--accent-bg); }
