@@ -35,6 +35,53 @@ function parseSong(song = {}) {
   });
 }
 
+async function enrichSmartboxSong(item, opts = {}, ctx = {}) {
+  const mid = item?.mid || item?.id || '';
+  if (!mid) return null;
+  try {
+    const u = `https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=${encodeURIComponent(mid)}&format=json`;
+    const detail = await fetchJson(u, { headers: { Referer: 'https://y.qq.com/', ...cookieHeaders(ctx) }, fetch: opts.fetch });
+    const d = detail?.data?.[0];
+    if (d) return parseSong(d);
+  } catch { /* 详情失败时退回 smartbox 的基础字段 */ }
+  return parseSong({ mid, title: item.name || item.title, singer: [{ name: item.singer || '' }] });
+}
+
+/** 新版/旧版搜索都被风控时，用 smartbox + 单曲详情兜底，至少保证搜得到 */
+async function searchViaSmartbox(kw, page, pageSize, opts = {}, ctx = {}) {
+  if (page > 1) return { ok: true, songs: [], hasMore: false };
+  const u = new URL('https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg');
+  u.searchParams.set('key', kw);
+  u.searchParams.set('format', 'json');
+  u.searchParams.set('g_tk', '5381');
+  u.searchParams.set('loginUin', '0');
+  u.searchParams.set('hostUin', '0');
+  u.searchParams.set('inCharset', 'utf8');
+  u.searchParams.set('outCharset', 'utf-8');
+  u.searchParams.set('notice', '0');
+  u.searchParams.set('platform', 'yqq.json');
+  u.searchParams.set('needNewCode', '0');
+  const json = await fetchJson(u, { headers: { Referer: 'https://y.qq.com/', ...cookieHeaders(ctx) }, fetch: opts.fetch });
+  const data = json?.data || {};
+  const mvItems = data.mv?.itemlist || [];
+  const items = (data.song?.itemlist || []).slice(0, Math.min(pageSize, 10));
+  const enriched = await Promise.all(items.map((it) => enrichSmartboxSong(it, opts, ctx)));
+  let songs = enriched.filter(Boolean);
+  if (opts.onlyMv) {
+    // 先用 smartbox 的「单曲」列表补全详情：song.mid 才能查到专辑封面、时长和 mv.vid；
+    // smartbox 的 MV 条目里的 mid 是 MV 自己的 mid，不是歌曲 mid，不能直接查歌曲详情。
+    const fromSongs = songs.filter((s) => s.hasMv);
+    if (fromSongs.length) return okSongs(fromSongs, false);
+    // 单曲列表里没有带 MV 的条目时，再用 smartbox 的 MV 列表兜底（至少能播，封面缺）
+    const mvSongs = mvItems.map((it) => normalizeSong({
+      platform: 'qq', id: it.mid || it.id || it.vid, title: it.name || it.title || '',
+      artist: it.singer || '未知', duration: 0, hasMv: !!it.vid, mvId: it.vid || null,
+    })).filter((s) => s.id && s.mvId);
+    return okSongs(mvSongs.slice(0, pageSize), false);
+  }
+  return okSongs(songs.slice(0, pageSize), false);
+}
+
 async function search(keyword, opts = {}, ctx = {}) {
   const kw = cleanKeyword(keyword);
   if (!kw) return fail('请输入搜索词', 'PLATFORM_UNAVAILABLE');
@@ -64,6 +111,11 @@ async function search(keyword, opts = {}, ctx = {}) {
         const legacy = await fetchJson(u, { headers: { Referer: 'https://y.qq.com/', ...cookieHeaders(ctx) }, fetch: opts.fetch });
         list = legacy?.data?.song?.list || [];
       } catch { /* 旧接口也失败就保持空列表 */ }
+    }
+    // 新旧接口都被风控（2026 起旧接口经常 500、新版 is_filter=-12）时走 smartbox 兜底
+    if (!list.length) {
+      const fallback = await searchViaSmartbox(kw, page, pageSize, opts, ctx);
+      if (fallback.songs.length || !opts.onlyMv) return fallback;
     }
     const songs = list.map(parseSong).filter(Boolean);
     if (opts.onlyMv) return okSongs(songs.filter((s) => s.hasMv), list.length >= pageSize);
