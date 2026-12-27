@@ -49,7 +49,8 @@ const { PlaybackSupervisor } = require('./supervisor');
 const { LanServer } = require('./lanserver');
 const { PlatformAuthService, PLATFORM_INFO } = require('./platform-auth');
 const { CoverService, fetchNeteaseCover } = require('./covers');
-const { UserState, onlineKey } = require('./state');
+const { UserState, onlineKey, CATALOG_MANIFEST_URL, MUSE_CATALOG_SOURCE } = require('./state');
+const museSync = require('./muse-sync');
 const { LyricsService, parseLrc } = require('./lyrics');
 const { writeAssFile } = require('./ass-lyrics');
 const { DownloadManager, probeBitrate } = require('./downloads');
@@ -122,9 +123,8 @@ function invalidateCacheStats() { cacheStatsMemo = null; }
 const DEMO_MEDIA_DIR = path.join(REPO_ROOT, 'testmedia');
 const STATE_FILE = path.join(paths.stateDir(), 'user-state.json');
 
-/** 曲库分片清单地址（maidong 公开仓库，不需要凭证） */
-const CATALOG_MANIFEST_URL =
-  'https://gitee.com/yangyachao-X/maidong-ktv/raw/master/database_publish/database/manifest.json';
+/** 曲库手动下载页：默认 GitHub 公共镜像，不需要访问令牌。 */
+const CATALOG_MANUAL_DOWNLOAD_URL = 'https://github.com/xiaodong97/maidong-ktv/tree/master/database_publish/database';
 /** 曲库安装目录 */
 const CATALOG_DIR = paths.catalogDir();
 
@@ -585,6 +585,103 @@ async function waitCatalog() {
   }
   if (catalog?.ready) return catalog;
   throw new Error(catalog?.lastError || '曲库服务未就绪');
+}
+
+/** 曲库来源是否为默认的 Muse 官方同步。 */
+function isMuseCatalogSource(src) {
+  return String(src || MUSE_CATALOG_SOURCE).trim() === MUSE_CATALOG_SOURCE;
+}
+
+/** 当前曲库目录（默认 resources/datalog，可在设置里用 catalogDir 覆盖）。 */
+function currentCatalogDir(cfg = state.getSettings()) {
+  return cfg.catalogDir || CATALOG_DIR;
+}
+
+/**
+ * 通过 Muse 官方同步下载并安装曲库。
+ * 下载/解压期间旧曲库仍可查询，只在替换 muse.db 前停掉曲库服务，完成后重新拉起。
+ */
+async function runMuseSync() {
+  const cfg = state.getSettings();
+  const dir = currentCatalogDir(cfg);
+  const dbPath = path.join(dir, 'muse.db');
+  let stopped = false;
+  try {
+    return await museSync.download({
+      dbPath,
+      onProgress: (pr) => {
+        if (win && !win.isDestroyed()) win.webContents.send('catalog:progress', pr);
+      },
+      beforeInstall: async () => {
+        if (catalog) {
+          const child = catalog.child;
+          catalog.stop();
+          stopped = true;
+          // 等曲库子进程真正退出，避免 Windows 上 muse.db 句柄还没释放导致替换失败
+          if (child && child.exitCode === null && child.signalCode === null) {
+            await new Promise((resolve) => {
+              const timer = setTimeout(resolve, 1500);
+              child.once('exit', () => { clearTimeout(timer); resolve(); });
+            });
+          } else {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        }
+      },
+    });
+  } finally {
+    if (stopped) {
+      catalog = new CatalogService(cfg.catalogDir ? { dbPath } : {});
+      try { await startCatalog(); } catch (err) { console.error('[catalog] 重启失败:', err.message); }
+    }
+  }
+}
+
+/**
+ * 启动后的 Muse 曲库自动同步（30 天时效）：
+ * 本地曲库可用且已到同步时效时，后台检查远端版本，有更新才整库下载替换；
+ * 失败时保留本地曲库，不阻塞启动。
+ */
+async function maybeAutoSyncMuseCatalog() {
+  try {
+    if (catalogUpdating) return;
+    const cfg = state.getSettings();
+    if (!isMuseCatalogSource(cfg.catalogSource) || cfg.sourceMode === 'online') return;
+    const dir = currentCatalogDir(cfg);
+    const dbPath = path.join(dir, 'muse.db');
+    // 本地还没有曲库时交给界面上的“下载并安装曲库”按钮（同样走 Muse 同步）
+    if (!fs.existsSync(dbPath)) return;
+    if (!museSync.isSyncDue(dir)) {
+      console.log(`[muse-sync] 曲库未到期（${museSync.syncStatusText(dir)}），跳过服务器同步`);
+      return;
+    }
+    console.log(`[muse-sync] 已到 ${museSync.SYNC_TTL_DAYS} 天同步时效，检查远端版本…`);
+    const remoteVersion = await museSync.fetchVersion();
+    if (!remoteVersion) {
+      console.warn('[muse-sync] 获取远端版本失败，继续使用本地曲库');
+      return;
+    }
+    const localVersion = museSync.getLocalDbVersion(dir);
+    if (remoteVersion === localVersion) {
+      museSync.markSynced(dir);
+      console.log('[muse-sync] 曲库已是最新版本');
+      return;
+    }
+    if (catalogUpdating) return;
+    catalogUpdating = true;
+    try {
+      notify('正在同步曲库…', 'ok');
+      const r = await runMuseSync();
+      notify(`曲库已同步到 ${r.version}`, 'ok');
+    } catch (e) {
+      console.error('[muse-sync] 自动同步失败:', e.message);
+      notify('曲库更新失败，已使用本地曲库', 'warn');
+    } finally {
+      catalogUpdating = false;
+    }
+  } catch (e) {
+    console.error('[muse-sync] 自动同步异常:', e.message);
+  }
 }
 
 /**
@@ -3586,12 +3683,30 @@ function registerIpc() {
   ipcMain.handle('history:clear', () => { state.clearHistory(); return true; });
 
   ipcMain.handle('favorites:toggle', (_e, songId) => {
-    const favorite = state.toggleFavorite(songId);
-    // 从「收藏」页取消在线曲目时，同步移除在线收藏，避免两处状态不一致
-    if (!favorite) {
-      const m = /^online:([^:]+):(.+)$/.exec(String(songId || ''));
-      if (m) state.removeOnlineSave(m[1] + ':' + m[2]);
+    const id = String(songId || '');
+    const m = /^online:([^:]+):(.+)$/.exec(id);
+    if (m) {
+      const key = m[1] + ':' + m[2];
+      const hasSave = state.getOnlineSaves().some((x) => onlineKey(x) === key);
+      if (!hasSave && !state.isFavorite(id)) {
+        // 从已点/已唱等入口收藏在线曲目：补一条在线收藏元数据，避免收藏页出现「有计数、无条目」的孤儿收藏
+        const src = state.getQueue().find((q) => q.songId === id)
+          || state.getHistory().find((h) => h.songId === id);
+        if (!src) return { favorite: false };
+        state.addOnlineSave({
+          platform: m[1], id: m[2],
+          title: src.title || src.name || '',
+          artist: src.artist || src.singer || '',
+          mvId: src.mvId || null,
+          duration: src.duration || 0,
+          cover: src.cover || src.coverRemote || '',
+        });
+        return { favorite: true };
+      }
     }
+    const favorite = state.toggleFavorite(id);
+    // 从「收藏」页取消在线曲目时，同步移除在线收藏，避免两处状态不一致
+    if (!favorite && m) state.removeOnlineSave(m[1] + ':' + m[2]);
     return { favorite };
   });
   ipcMain.handle('favorites:list', () => state.getFavorites());
@@ -3729,15 +3844,54 @@ function registerIpc() {
   });
 
   // ── 曲库在线更新 ──
-  /** 查本地版本与远端版本（只读清单，不下载分片）。 */
+  /** 打开发布者配置的曲库手动下载页（GitHub 镜像目录，仅自定义来源使用）。 */
+  ipcMain.handle('catalog:openMirror', async () => {
+    try {
+      await shell.openExternal(CATALOG_MANUAL_DOWNLOAD_URL);
+      return { ok: true };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  /** 只读曲库同步状态（不联网）：本地版本 + Muse 30 天同步时效。 */
+  ipcMain.handle('catalog:syncStatus', () => {
+    try {
+      const cfg = state.getSettings();
+      const dir = currentCatalogDir(cfg);
+      return {
+        ok: true,
+        muse: isMuseCatalogSource(cfg.catalogSource),
+        localVersion: museSync.getLocalDbVersion(dir),
+        syncStatus: museSync.syncStatusText(dir),
+        ttlDays: museSync.SYNC_TTL_DAYS,
+        lastSyncAt: museSync.lastSyncAt(dir),
+        remainingMs: museSync.syncRemainingMs(dir),
+      };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  /** 查本地版本与远端版本（Muse 同步只查版本；自定义源只读清单，不下载分片）。 */
   ipcMain.handle('catalog:checkUpdate', async () => {
     try {
-      const versionFile = path.join(CATALOG_DIR, 'db_version.txt');
-      let local = '';
-      try { local = fs.readFileSync(versionFile, 'utf8').trim(); } catch { /* 还没装过 */ }
-
       const cfg = state.getSettings();
-      const src = (cfg.catalogSource || CATALOG_MANIFEST_URL).trim();
+      const dir = currentCatalogDir(cfg);
+      const local = museSync.getLocalDbVersion(dir) || '';
+      const src = String(cfg.catalogSource || MUSE_CATALOG_SOURCE).trim();
+
+      if (isMuseCatalogSource(src)) {
+        const remoteVersion = await museSync.fetchVersion();
+        if (!remoteVersion) return { ok: false, error: '无法连接曲库服务器（获取远端版本失败）' };
+        if (remoteVersion === local) museSync.markSynced(dir);
+        return {
+          ok: true,
+          localVersion: local || null,
+          remoteVersion,
+          sourceIsOnline: true,
+          hasUpdate: remoteVersion !== local,
+          syncStatus: museSync.syncStatusText(dir),
+          ttlDays: museSync.SYNC_TTL_DAYS,
+        };
+      }
+
       const headers = {};
       if (cfg.catalogToken) headers.Authorization = 'Bearer ' + cfg.catalogToken;
       // 本地目录：直接读 manifest.json
@@ -3754,22 +3908,32 @@ function registerIpc() {
         localVersion: local || null,
         remoteVersion: String(m.version || ""),
         remoteSize: Number(m.original_size || 0),
+        compressedSize: Number(m.compressed_size || 0),
+        sourceIsOnline: /^https?:\/\//i.test(src),
         hasUpdate: !!m.version && m.version !== local,
       };
     } catch (e) { return { ok: false, error: e.message }; }
   });
 
-  /** 下载并安装曲库更新（分片下载 -> 校验 -> 原子替换）。 */
+  /** 下载并安装曲库更新（Muse 同步：gz 整库；自定义源：分片下载 -> 校验 -> 原子替换）。 */
   ipcMain.handle('catalog:update', async () => {
     if (catalogUpdating) return { ok: false, error: "已经在更新中" };
     catalogUpdating = true;
     try {
-      notify("开始更新曲库…", "ok");
       const cfg = state.getSettings();
-      const src = (cfg.catalogSource || CATALOG_MANIFEST_URL).trim();
+      const src = String(cfg.catalogSource || MUSE_CATALOG_SOURCE).trim();
+      const targetDir = currentCatalogDir(cfg);
+
+      if (isMuseCatalogSource(src)) {
+        notify("开始同步曲库…", "ok");
+        const r = await runMuseSync();
+        notify(`曲库已同步到 ${r.version}`, "ok");
+        return { ok: true, ...r };
+      }
+
+      notify("开始更新曲库…", "ok");
       const headers = {};
       if (cfg.catalogToken) headers.Authorization = 'Bearer ' + cfg.catalogToken;
-      const targetDir = cfg.catalogDir || CATALOG_DIR;
       // 先停掉曲库服务：Windows 上 muse.db 被占用时，原子替换会失败
       if (catalog) catalog.stop();
       let r;
@@ -4450,6 +4614,8 @@ app.whenReady().then(async () => {
   const catalogDirOverride = state.getSettings().catalogDir;
   catalog = new CatalogService(catalogDirOverride ? { dbPath: path.join(catalogDirOverride, 'muse.db') } : {});
   startCatalog();
+  // Muse 曲库 30 天自动同步（后台执行，不阻塞启动；失败时继续使用本地曲库）
+  if (!SMOKE) setTimeout(() => { maybeAutoSyncMuseCatalog(); }, 1500);
 
   // 封面服务：曲库没有封面数据，按歌名+歌手去网易云查，按 songId 永久缓存
   covers = new CoverService({

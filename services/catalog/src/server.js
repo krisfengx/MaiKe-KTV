@@ -18,7 +18,7 @@ const path = require('path');
 const fs = require('fs');
 const { MuseCatalog } = require('./db');
 
-const DEFAULT_DB = path.resolve(__dirname, '..', '..', '..', 'catalog', 'catalog', 'muse.db');
+const DEFAULT_DB = path.resolve(__dirname, '..', '..', '..', 'resources', 'datalog', 'muse.db');
 
 function parseArgs(argv) {
   const out = { port: 0, db: process.env.KTV_CATALOG_DB || DEFAULT_DB };
@@ -123,7 +123,7 @@ function main() {
 
   if (!fs.existsSync(args.db)) {
     console.error(`[catalog] 找不到曲库: ${args.db}`);
-    console.error('[catalog] 请先安装：node src/cli.js --manifest <清单> --target catalog/catalog');
+    console.error('[catalog] 请先安装：node src/cli.js --manifest <清单> --target resources/datalog');
     process.exit(2);
   }
 

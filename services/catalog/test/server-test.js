@@ -22,7 +22,7 @@ function check(name, ok, detail = '') {
 
 function startServer() {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--experimental-sqlite', '--no-warnings', SRC, '--port', '0'], {
+    const child = spawn(process.execPath, ['--experimental-sqlite', '--no-warnings', SRC, '--port', '0', '--db', DB], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let buf = '';

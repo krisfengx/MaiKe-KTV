@@ -94,13 +94,17 @@ const tabs = computed(() => [
 
 function switchSection(id) {
   section.value = id
-  if (id === 'library') browser.value?.refreshLocalFiles?.()
+  if (id === 'library') {
+    browser.value?.refreshLocalFiles?.()
+    browser.value?.refreshOnlineSaves?.()
+  }
   else queuePanel.value?.refreshAll()
 }
 
 function refreshLocalFiles() { browser.value?.refreshLocalFiles?.() }
 function refreshAuth() { browser.value?.refreshAuth?.() }
-defineExpose({ refreshLocalFiles, switchSection, refreshAuth })
+function refreshOnlineSaves() { browser.value?.refreshOnlineSaves?.() }
+defineExpose({ refreshLocalFiles, switchSection, refreshAuth, refreshOnlineSaves })
 </script>
 
 <style scoped>

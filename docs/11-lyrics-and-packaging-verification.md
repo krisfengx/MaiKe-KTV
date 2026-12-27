@@ -30,7 +30,7 @@
 | 设置 | 说明 |
 |---|---|
 | `catalogSource` | http(s) 清单地址，**或本地目录**（目录里要有 manifest.json + 分片） |
-| `catalogToken` | 走 URL 时的访问令牌（可选） |
+| `catalogToken` | 走 URL 时的访问令牌（可选，只发送给当前填写的曲库源） |
 
 设置页的「曲库」分组可以直接填地址、选本地目录、填令牌。
 

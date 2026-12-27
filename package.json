@@ -1,6 +1,6 @@
 {
   "name": "maike-ktv",
-  "version": "0.0.0",
+  "version": "0.5.23",
   "private": true,
   "description": "麦可KTV：Windows 桌面版 KTV 点歌系统（Electron + Vue 3 + mpv/libVLC + muse.db 曲库 + 在线取流）",
   "scripts": {
@@ -16,7 +16,7 @@
     "serve:catalog": "npm --prefix services/catalog run serve",
     "smoke": "npm --prefix apps/shell run smoke",
     "test:player": "node apps/player/test/player-smoke.js && node apps/player/test/player-class-test.js",
-    "test:catalog": "npm --prefix services/catalog test && npm --prefix services/catalog run test:server",
+    "test:catalog": "npm --prefix services/catalog test && npm --prefix services/catalog run test:server && node --test apps/shell/test/catalog-source-test.js",
     "test:api": "npm --prefix packages/ktv-api test",
     "test:live": "npm --prefix apps/shell run test:live",
     "test:poc": "powershell -NoProfile -ExecutionPolicy Bypass -File poc/player/verify.ps1",

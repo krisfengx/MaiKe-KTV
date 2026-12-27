@@ -298,6 +298,23 @@ function main() {
     st7.flush();
     const st8 = new UserState(path.join(dir, 'online.json')).load();
     check('在线收藏能持久化', st8.getOnlineSaves().length === 200);
+
+    // 在线收藏与「收藏」页同步，取消后两边都不残留
+    const syncFile = path.join(dir, 'online-sync.json');
+    const st9 = new UserState(syncFile).load();
+    st9.addOnlineSave(item('s1', '同步测试'));
+    check('在线收藏会进入收藏页', st9.isFavorite('online:netease:s1') === true);
+    st9.removeOnlineSave('netease:s1');
+    check('移除在线收藏会同步移除收藏', st9.isFavorite('online:netease:s1') === false);
+
+    // 孤儿在线收藏：收藏里有 id 但在线收藏已为空（例如双击取消收藏的竞态）
+    fs.writeFileSync(syncFile, JSON.stringify({
+      version: 3, favorites: ['online:qq:orphan', 'local-song'], onlineSaves: [],
+    }), 'utf8');
+    const st10 = new UserState(syncFile).load();
+    check('载入时清理孤儿在线收藏', st10.getFavorites().join(',') === 'local-song', st10.getFavorites().join(','));
+    check('没有在线收藏记录时不能收藏 online id', st10.toggleFavorite('online:qq:orphan') === false
+      && !st10.isFavorite('online:qq:orphan'));
   }
 
   const failed = results.filter((r) => !r.ok);

@@ -37,6 +37,13 @@ function onlineFavoriteId(it) {
 const MAX_HISTORY = 300;
 const SAVE_DEBOUNCE_MS = 400;
 
+/** 默认曲库清单：GitHub 公共镜像，不需要访问令牌。 */
+const CATALOG_MANIFEST_URL = 'https://raw.githubusercontent.com/xiaodong97/maidong-ktv/master/database_publish/database/manifest.json';
+/** 0.5.22 及以前的官方 Gitee 默认地址；上游分片已缺失，迁移时改用镜像并清掉旧令牌。 */
+const LEGACY_CATALOG_MANIFEST_URL = 'https://gitee.com/yangyachao-X/maidong-ktv/raw/master/database_publish/database/manifest.json';
+/** 默认曲库来源：Muse 官方同步（login → cookie → sqlite/sync → 下载 gz → 校验 → 解压安装）。 */
+const MUSE_CATALOG_SOURCE = 'muse';
+
 /** 队列条目状态 */
 const QueueStatus = Object.freeze({
   Waiting: 'waiting',
@@ -214,7 +221,7 @@ function emptyState() {
       // 所有颜色都在 styles.css 里走 CSS 变量，切换只改 <html data-theme>。
       theme: 'dark',
 
-      // 数据源模式：maidong（麦动曲库 + 它的取流）/ online（只用在线的搜索与取流）。
+      // 数据源模式：maidong（Muse 曲库 + 它的取流）/ online（只用在线的搜索与取流）。
       // 两套环境**二选一**：maidong 的 MV 片源本身带损坏包，视频会卡；
       // 在线的源流畅但曲库没那么多冷门歌。分开之后用户不会误点到卡的那套。
       sourceMode: 'maidong',
@@ -239,9 +246,8 @@ function emptyState() {
       // 只有 mpv 内核支持（rubberband 滤镜）。
       pitchSemitones: 0,
 
-      // 曲库来源：http(s) URL 或本地目录（目录里要有 manifest.json + 分片）
-      // Gitee 对大文件 raw 下载要求登录，所以要么配 token，要么用本地目录
-      catalogSource: 'https://gitee.com/yangyachao-X/maidong-ktv/raw/master/database_publish/database/manifest.json',
+      // 曲库来源：默认走 Muse 官方同步（'muse'）；也可填自定义 http(s) 清单地址或本地目录。
+      catalogSource: MUSE_CATALOG_SOURCE,
       catalogToken: '',
     },
   };
@@ -293,6 +299,14 @@ class UserState {
     // 分发的片源用 d3d11va 硬解会出马赛克（docs/16 里查过），在线流遇到坏包时
     // 硬解也不做错误掩盖。只有 auto 会被改；用户显式选了"硬解"就尊重他的选择。
     if (ver < 3 && settings.videoDecoder === 'auto') settings.videoDecoder = 'software';
+    // 0.5.22 及以前保存的官方 Gitee 默认源 / 旧 GitHub 镜像默认源，统一迁移到
+    // Muse 官方同步，并清掉可能保存的 Gitee 令牌，避免把旧令牌发给新的曲库源。
+    // 自定义 Gitee fork、自定义 URL 或本地目录及其令牌保持不变。
+    const catalogSrc = String(settings.catalogSource || '').trim();
+    if (catalogSrc === LEGACY_CATALOG_MANIFEST_URL || catalogSrc === CATALOG_MANIFEST_URL) {
+      settings.catalogSource = MUSE_CATALOG_SOURCE;
+      settings.catalogToken = '';
+    }
     // MV 清晰度只保留 自动/480/720/1080；旧的 1080h 收敛到 1080
     if (!['auto', '480', '720', '1080'].includes(settings.onlineMvQuality)) settings.onlineMvQuality = '1080';
     // 用户要求不再自动加歌词偏移：清掉历史自动值，手动 songLyricOffsets 不受影响
@@ -305,11 +319,18 @@ class UserState {
       const id = onlineFavoriteId(it);
       if (id && !favorites.includes(id)) favorites.unshift(id);
     }
+    // 清理孤儿在线收藏：onlineSaves 里已经没有记录的 online:* 收藏 id，
+    // 否则收藏页会出现「计数有 1 首、列表却为空」。
+    const onlineFavIds = new Set(onlineSaves.map(onlineFavoriteId).filter(Boolean));
+    const cleanFavorites = favorites.filter((id) => {
+      const s = String(id);
+      return !s.startsWith('online:') || onlineFavIds.has(s);
+    });
     return {
       version: SCHEMA_VERSION,
       queue: Array.isArray(raw.queue) ? raw.queue : [],
       history: dedupeHistory(Array.isArray(raw.history) ? raw.history : []),
-      favorites,
+      favorites: cleanFavorites,
       playlists: (raw.playlists && typeof raw.playlists === 'object') ? raw.playlists : base.playlists,
       searchHistory: Array.isArray(raw.searchHistory) ? raw.searchHistory.slice(0, SEARCH_HISTORY_MAX) : [],
       onlineSaves,
@@ -544,7 +565,12 @@ class UserState {
     const id = String(songId);
     const idx = this.data.favorites.indexOf(id);
     if (idx >= 0) this.data.favorites.splice(idx, 1);
-    else this.data.favorites.unshift(id);
+    else {
+      // 在线曲目必须在「在线收藏」里有对应记录，否则会变成收藏页无法显示/取消的孤儿条目
+      if (id.startsWith('online:')
+        && !this.data.onlineSaves.some((x) => onlineFavoriteId(x) === id)) return false;
+      this.data.favorites.unshift(id);
+    }
     this._scheduleSave();
     return idx < 0;   // true = 已收藏
   }
@@ -738,4 +764,7 @@ class UserState {
   }
 }
 
-module.exports = { UserState, QueueStatus, emptyState, SCHEMA_VERSION, SEARCH_HISTORY_MAX, ONLINE_SAVE_MAX, onlineKey };
+module.exports = {
+  UserState, QueueStatus, emptyState, SCHEMA_VERSION, SEARCH_HISTORY_MAX, ONLINE_SAVE_MAX, onlineKey,
+  CATALOG_MANIFEST_URL, LEGACY_CATALOG_MANIFEST_URL, MUSE_CATALOG_SOURCE,
+};

@@ -10,9 +10,9 @@
       <div class="src-switch" :class="'mode-' + sourceMode">
         <button
           :class="{ on: sourceMode === 'maidong' }"
-          title="麦动曲库：67 万首、歌手/语种分类齐全，但 MV 片源带损坏包，视频可能卡"
+          title="Muse 曲库：官方 Muse 曲库同步，歌手/语种分类齐全，但 MV 片源带损坏包，视频可能卡"
           @click="setSourceMode('maidong')"
-        ><Icon name="music" :size="14" />麦动曲库</button>
+        ><Icon name="music" :size="14" />Muse 曲库</button>
         <button
           :class="{ on: sourceMode === 'online' }"
           title="在线源：直接搜网易云/酷我，视频流畅，冷门歌可能搜不到"
@@ -252,7 +252,7 @@ const lyricFontScale = ref(1)
 const vinylScale = ref(1)
 const audioBgBlur = ref(42)
 const audioBgOpacity = ref(1)
-// 数据源模式：maidong（麦动曲库）/ online（只用在线源）。两套环境二选一。
+// 数据源模式：maidong（Muse 曲库）/ online（只用在线源）。两套环境二选一。
 const sourceMode = ref('maidong')
 // 界面主题：只改 <html data-theme>，颜色全在 styles.css 的变量里
 const THEMES = ['dark', 'midnight', 'warm', 'light', 'neon', 'jade']
@@ -358,6 +358,7 @@ async function refreshCounts() {
 async function onSideChanged() {
   await refreshFavorites()
   await refreshCounts()
+  side.value?.refreshOnlineSaves?.()
 }
 
 async function orderSong(song) {
@@ -398,13 +399,21 @@ async function orderNextById(songId) {
   } catch (e) { showToast('操作失败：' + e.message) }
 }
 
+// 同一条目的收藏/取消请求未返回前忽略重复点击，避免快速双击把刚取消的收藏又加回来
+const favoritePending = new Set()
 async function toggleFavorite(songId) {
+  const id = String(songId || '')
+  if (favoritePending.has(id)) return
+  favoritePending.add(id)
   try {
-    const r = await bridge.favorites.toggle(songId)
+    const r = await bridge.favorites.toggle(id)
     showToast(r.favorite ? '已收藏' : '已取消收藏', 'ok', 1600)
     await refreshFavorites()
     refreshCounts()
+    // 从「收藏」页取消在线曲目会同时移除在线收藏，同步刷新曲库页的在线收藏条
+    side.value?.refreshOnlineSaves?.()
   } catch (e) { showToast('收藏失败：' + e.message) }
+  finally { favoritePending.delete(id) }
 }
 
 /** 加入歌单：打开正经的选择弹窗（支持键盘导航，替代原来的 window.prompt）。 */
@@ -616,7 +625,7 @@ async function toggleLyrics() {
   try { await bridge.settings.update({ lyricsOnVideo: lyricsOnVideo.value }) } catch { /* 存不上也不影响本次 */ }
 }
 
-/** 切数据源模式（麦动曲库 / 在线源）。 */
+/** 切数据源模式（Muse 曲库 / 在线源）。 */
 async function setSourceMode(mode) {
   const m = mode === 'online' ? 'online' : 'maidong'
   if (m === sourceMode.value) return
@@ -624,7 +633,7 @@ async function setSourceMode(mode) {
   try { await bridge.settings.update({ sourceMode: m }) } catch { /* 存不上也不影响本次 */ }
   showToast(m === 'online'
     ? '已切到「在线源」：视频更流畅，冷门歌可能搜不到'
-    : '已切到「麦动曲库」：歌最全，但 MV 片源可能卡', 'ok', 3200)
+    : '已切到「Muse 曲库」：官方曲库同步，歌最全，但 MV 片源可能卡', 'ok', 3200)
 }
 
 /**

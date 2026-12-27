@@ -366,7 +366,7 @@ const waitingCount = computed(() => queue.value.filter((q) => q.status === 'wait
 const crumb = computed(() => {
   if (props.section === 'queue') return `等待 ${queue.value.filter((q) => q.status === 'waiting').length} 首`
   if (props.section === 'history') return `最近 ${history.value.length} 首`
-  if (props.section === 'favorites') return `${props.favoriteIds.length} 首`
+  if (props.section === 'favorites') return `${favorites.value.length} 首`
   return currentPlaylist.value || `${playlists.value.length} 个歌单`
 })
 
@@ -463,7 +463,7 @@ function sourceTitle(row) {
   if (p === 'migu') return '来源：咪咕音乐'
   if (p === 'kuwo') return '来源：酷我音乐'
   if (row?.online || row?.playSource === 'online') return '来源：在线源'
-  return '来源：麦动曲库'
+  return '来源：Muse 曲库'
 }
 
 function onlineTask(q) {

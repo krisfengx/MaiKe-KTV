@@ -138,13 +138,6 @@
       </template>
     </div>
 
-    <!-- 在线收藏：曲库里没有的歌，收藏后不用每次重搜 -->
-    <div v-if="tab === 'online' && !query.trim() && onlineSaves.length" class="history-bar">
-      <span class="hlabel">在线收藏</span>
-      <button v-for="it in onlineSaves" :key="it.platform + ':' + it.id" class="hchip"
-        :title="'播放「' + it.title + '」'" @click="playSaved(it)">{{ it.title }}</button>
-    </div>
-
     <!-- 搜索历史：遥控器/小键盘输字很麻烦，常用的几个词点一下就行 -->
     <div v-if="tab === 'search' && !query.trim() && searchHistory.length" class="history-bar">
       <span class="hlabel">最近搜过</span>
@@ -375,7 +368,7 @@ const props = defineProps({
   favoriteIds: { type: Array, default: () => [] },
   queuedIds: { type: Array, default: () => [] },
   downloading: { type: Object, default: () => ({}) },
-  // 数据源模式：maidong（麦动曲库）/ online（只用在线源）。两套环境二选一，
+  // 数据源模式：maidong（Muse 曲库）/ online（只用在线源）。两套环境二选一，
   // 页签完全不同 —— 见下面 tabs。
   sourceMode: { type: String, default: 'maidong' },
 })
@@ -815,15 +808,6 @@ async function toggleOnlineSave(it) {
     // 主进程会把在线收藏同步进 favorites，通知父组件刷新收藏页/计数
     emit('changed')
   } catch { /* 忽略 */ }
-}
-
-/** 播放一条在线收藏 */
-function playSaved(it) {
-  playOnline({
-    platform: it.platform, id: it.id, mvId: it.mvId,
-    title: it.title, artist: it.artist, duration: it.duration,
-    cover: it.cover, hasMv: !!it.mvId,
-  })
 }
 
 /**
@@ -1301,7 +1285,7 @@ onBeforeUnmount(() => {
   offCoverReady?.()
 })
 
-defineExpose({ refreshLocalFiles, isPlayable, refreshAuth: refreshOnlineSources })
+defineExpose({ refreshLocalFiles, isPlayable, refreshAuth: refreshOnlineSources, refreshOnlineSaves })
 </script>
 
 <style scoped>

@@ -353,7 +353,7 @@
             <p class="hint">
               在线 MV 说"马赛克"时先看这两行：
               <b>画面只有 480p</b> → 这首歌本身最高就只有标清，放大后就是糊/块状，换哪套源都一样；
-              <b>片源类型是「本地文件 / 麦动曲库」</b> → 播的其实是麦动那份带损坏包的片源
+              <b>片源类型是「本地文件 / Muse 曲库」</b> → 播的其实是 Muse 曲库那份带损坏包的片源
               （在「在线源」模式下从<b>已点 / 已唱 / 收藏</b>里点歌就会这样），不是在线源的问题。
               <b>丢帧</b>一直涨才是真的卡；解码器报错会让画面出现马赛克块。
             </p>
@@ -364,13 +364,13 @@
             <div class="row">
               <label>用哪套源</label>
               <div class="seg">
-                <button :class="{ on: s.sourceMode !== 'online' }" @click="set('sourceMode', 'maidong')">麦动曲库</button>
+                <button :class="{ on: s.sourceMode !== 'online' }" @click="set('sourceMode', 'maidong')">Muse 曲库</button>
                 <button :class="{ on: s.sourceMode === 'online' }" @click="set('sourceMode', 'online')">在线源</button>
               </div>
             </div>
             <p class="hint">
-              <b>麦动曲库</b>：67 万首、歌手/语种分类齐全，但它的 MV 片源本身带周期性损坏包，
-              视频可能卡（同一首换在线源就顺）。<b>在线源</b>：直接搜网易云/酷我，视频流畅，冷门歌可能搜不到。<br />
+              <b>Muse 曲库</b>：官方 Muse 曲库同步（登录 → 下载整库压缩包 → 校验 MD5 → 解压替换），
+              歌手/语种分类齐全，但 MV 片源本身带周期性损坏包，视频可能卡（同一首换在线源就顺）。<b>在线源</b>：直接搜网易云/酷我，视频流畅，冷门歌可能搜不到。<br />
               两个模式<b>互斥</b>：右侧页签会整块换掉，切到哪个就只有哪个的搜索入口，不会混着点。
             </p>
             <div class="row">
@@ -609,31 +609,59 @@
             <h3>曲库</h3>
             <div class="row">
               <label>版本</label>
-              <span class="val wide">本地 {{ update.localVersion || '未安装' }}　远端 {{ update.remoteVersion || '—' }}</span>
+              <span class="val wide">本地 {{ update.localVersion || syncInfo.localVersion || '未安装' }}　远端 {{ update.remoteVersion || '—' }}</span>
               <button @click="checkUpdate" :disabled="checking">{{ checking ? '检查中…' : '检查更新' }}</button>
             </div>
             <div class="row">
-              <label>曲库来源</label>
-              <input class="path" v-model="catalogSource" placeholder="http(s) 清单地址，或本地目录" @change="saveCatalogSource" />
-              <button @click="pickCatalogDir">选目录</button>
+              <label>同步方式</label>
+              <div class="seg">
+                <button :class="{ on: isMuseSource }" @click="useMuseSource">Muse 官方同步</button>
+                <button :class="{ on: !isMuseSource }" @click="useCustomSource">自定义来源</button>
+              </div>
             </div>
-            <div class="row" v-if="/^https?:/i.test(catalogSource)">
-              <label>访问令牌</label>
-              <input class="path" v-model="catalogToken" placeholder="Gitee 等平台的大文件下载需要登录令牌（可选）" @change="saveCatalogSource" />
-            </div>
-            <p class="hint">
-              <b>Gitee 对大文件 raw 下载要求登录</b>（会返回 403 <code>large file require login</code>），
-              所以要么填访问令牌，要么直接指向本地的 <code>database_publish/database</code> 目录。
-            </p>
+            <template v-if="isMuseSource">
+              <p class="hint">
+                默认使用 <b>Muse 官方曲库同步</b>：登录 → 获取同步信息 → 下载整库压缩包 → 校验 MD5 → 解压并替换本地曲库。
+                启动时若本地曲库可用且距上次同步已满 <b>{{ syncInfo.ttlDays || 30 }} 天</b>，会自动检查并同步；也可以点“检查更新”手动检查。
+              </p>
+              <div class="row">
+                <label>同步状态</label>
+                <span class="val wide">{{ syncInfo.syncStatus || '未同步' }}（{{ syncInfo.ttlDays || 30 }} 天同步时效）</span>
+              </div>
+            </template>
+            <template v-else>
+              <div class="row">
+                <label>曲库来源</label>
+                <input class="path" v-model="catalogSource" placeholder="http(s) 清单地址，或本地目录" @change="saveCatalogSource" />
+                <button @click="pickCatalogDir">选目录</button>
+              </div>
+              <div class="row">
+                <label>手动下载</label>
+                <button @click="openCatalogMirror">打开 GitHub 镜像目录</button>
+              </div>
+              <p class="hint">
+                可以点“打开 GitHub 镜像目录”，手动下载 <code>manifest.json</code> 和 <code>muse.db.gz.000</code>–<code>009</code>，
+                全部放进同一个本地目录后点“选目录”；程序只读取该目录的清单和分片，不联网、不需要令牌。
+              </p>
+              <div class="row" v-if="/^https?:/i.test(catalogSource)">
+                <label>访问令牌</label>
+                <input class="path" v-model="catalogToken" placeholder="仅 Gitee 等需要登录的来源填写；GitHub 镜像留空" @change="saveCatalogSource" />
+              </div>
+              <p class="hint">
+                <b>Gitee 对大文件 raw 下载要求登录</b>（会返回 403 <code>large file require login</code>），
+                如改用 Gitee 源需要填访问令牌；令牌只会发给当前填写的曲库源，不要给不可信地址。
+                也可以直接使用上面的本地目录方式。
+              </p>
+            </template>
 
             <p class="hint">
-              曲库是从 KTV 服务端下载的曲目快照（当前 670k 首）。更新会下载约 440MB 分片，
-              校验后原子替换，中途失败不会损坏现有曲库。<b>更新完成后需重启应用</b>。
+              <template v-if="isMuseSource">曲库压缩包约 430MB，解压后约 1GB，校验通过后才替换原库；<b>更新完成后需重启应用</b>。</template>
+              <template v-else>在线更新会下载分片；选择本地目录时只读取其中的清单和分片。校验通过后才替换原库。<b>更新完成后需重启应用</b>。</template>
             </p>
             <div class="row" v-if="update.hasUpdate">
               <label></label>
               <button class="primary" @click="runUpdate" :disabled="updating">
-                {{ updating ? progressText : '下载并安装更新' }}
+                {{ updating ? progressText : isMuseSource ? '从 Muse 同步更新' : (update.sourceIsOnline ? '下载并安装更新' : '从本地安装更新') }}
               </button>
             </div>
             <div class="row" v-if="progressText && updating">
@@ -865,7 +893,7 @@ const diag = computed(() => {
   const source = !p ? '—'
     : st.isStream ? '在线流（边下边播）'
     : playSource === 'online' ? '在线（已缓存到本地）'
-    : '本地文件 / 麦动曲库'
+    : '本地文件 / Muse 曲库'
   const v = st.videoSize || {}
   const lost = (st.stats && st.stats.i_lost_pictures) || 0
   const dec = s.value.videoDecoder === 'software' ? '软解'
@@ -934,6 +962,10 @@ async function copyLanUrl() {
 }
 const catalogSource = ref('')
 const catalogToken = ref('')
+const MUSE_SOURCE = 'muse'
+const CUSTOM_SOURCE_DEFAULT = 'https://raw.githubusercontent.com/xiaodong97/maidong-ktv/master/database_publish/database/manifest.json'
+const isMuseSource = computed(() => !catalogSource.value || catalogSource.value === MUSE_SOURCE)
+const syncInfo = ref({ muse: true, localVersion: null, syncStatus: '未同步', ttlDays: 30, lastSyncAt: 0, remainingMs: 0 })
 const busy = ref(false)
 const installingSep = ref(false)
 const update = ref({ localVersion: null, remoteVersion: "", hasUpdate: false })
@@ -954,8 +986,9 @@ async function refresh() {
   cacheDir.value = await bridge.cache.dir()
   if (bridge.app?.paths) appPaths.value = await bridge.app.paths()
   await refreshLan()
-  catalogSource.value = s.value.catalogSource || ""
+  catalogSource.value = s.value.catalogSource || MUSE_SOURCE
   catalogToken.value = s.value.catalogToken || ""
+  await refreshSyncInfo()
   sep.value = await bridge.separator.status()
   try {
     const st = await bridge.player.status()
@@ -1287,9 +1320,39 @@ async function runSeparation() {
   }
 }
 
+async function refreshSyncInfo() {
+  try {
+    const r = await bridge.catalogUpdate?.status?.()
+    if (r?.ok) syncInfo.value = { ...syncInfo.value, ...r }
+  } catch { /* 忽略 */ }
+}
+
 async function saveCatalogSource() {
-  await set('catalogSource', catalogSource.value.trim())
+  update.value = { localVersion: null, remoteVersion: '', hasUpdate: false }
+  const src = isMuseSource.value ? MUSE_SOURCE : catalogSource.value.trim()
+  await set('catalogSource', src)
   await set('catalogToken', catalogToken.value.trim())
+  await refreshSyncInfo()
+}
+
+async function useMuseSource() {
+  if (catalogSource.value === MUSE_SOURCE) return
+  catalogSource.value = MUSE_SOURCE
+  await saveCatalogSource()
+}
+
+async function useCustomSource() {
+  if (catalogSource.value && catalogSource.value !== MUSE_SOURCE) return
+  catalogSource.value = CUSTOM_SOURCE_DEFAULT
+  await saveCatalogSource()
+}
+
+async function openCatalogMirror() {
+  try {
+    if (!bridge.catalogUpdate?.openMirror) { window.alert('当前环境无法打开浏览器'); return }
+    const r = await bridge.catalogUpdate.openMirror()
+    if (r && r.ok === false) window.alert(r.error || '无法打开浏览器')
+  } catch (e) { window.alert(e.message || String(e)) }
 }
 
 async function pickCatalogDir() {
@@ -1305,12 +1368,19 @@ async function checkUpdate() {
     const r = await bridge.catalogUpdate.check()
     if (!r.ok) { window.alert(r.error); return }
     update.value = r
+    await refreshSyncInfo()
     if (!r.hasUpdate) window.alert("曲库已是最新版本 " + r.remoteVersion)
   } finally { checking.value = false }
 }
 
 async function runUpdate() {
-  if (!window.confirm("下载并安装曲库更新？约 440MB，期间会占用带宽。")) return
+  const size = update.value.compressedSize ? '（分片合计 ' + fmtSize(update.value.compressedSize) + '）' : ''
+  const text = isMuseSource.value
+    ? '从 Muse 官方同步下载并安装曲库更新？约 430MB，校验通过后替换本地曲库。'
+    : update.value.sourceIsOnline
+      ? '下载并安装曲库更新' + size + '？已校验的分片不会重复下载。'
+      : '从所选本地来源安装曲库更新' + size + '？'
+  if (!window.confirm(text)) return
   updating.value = true
   progressPercent.value = 0
   progressText.value = "准备中…"
@@ -1318,6 +1388,7 @@ async function runUpdate() {
     const r = await bridge.catalogUpdate.run()
     if (!r.ok) window.alert(r.error)
     else window.alert("更新完成，请重启应用生效")
+    await refreshSyncInfo()
   } finally { updating.value = false; progressText.value = "" }
 }
 

@@ -17,6 +17,7 @@
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
+const { fileURLToPath } = require('node:url');
 
 /** 判断字符串是否为 http(s) URL */
 function isHttpUrl(value) {
@@ -51,8 +52,10 @@ async function loadManifest(source, headers) {
     if (!res.ok) throw new Error(`清单请求失败 HTTP ${res.status}: ${source}`);
     text = await res.text();
   } else {
-    const filePath = isFileUrl(source) ? new URL(source).pathname.replace(/^\/([A-Za-z]:)/, '$1') : source;
-    text = await fsp.readFile(filePath, 'utf8');
+    // 本地目录（手动下载 manifest.json + 分片后“选目录”离线安装）：自动定位其中的清单。
+    source = isFileUrl(source) ? fileURLToPath(source) : source;
+    if ((await fsp.stat(source)).isDirectory()) source = path.join(source, 'manifest.json');
+    text = await fsp.readFile(source, 'utf8');
   }
 
   let raw;

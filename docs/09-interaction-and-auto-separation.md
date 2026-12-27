@@ -81,11 +81,13 @@ KTV 常配遥控器，不能只靠鼠标。`ContextMenu.vue` 现在：
 - **下载并安装**：分片下载 -> 校验 md5/sha256 -> 原子替换，带进度条
 - 更新完成后提示重启应用生效
 
-清单地址用的是 maidong 公开仓库的 raw 链接（不需要凭证）：
+当前默认曲库来源为 Muse 官方同步（RSA 登录 → `sqlite/sync` → 下载整库 gz → 校验 MD5 → 解压替换，30 天同步时效）；也可在设置页切到自定义来源，填 GitHub 公共镜像清单地址：
 
 ```
-https://gitee.com/yangyachao-X/maidong-ktv/raw/master/database_publish/database/manifest.json
+https://raw.githubusercontent.com/xiaodong97/maidong-ktv/master/database_publish/database/manifest.json
 ```
+
+旧版默认的官方 Gitee 仓库当前已缺少分片；如果用户保存过旧默认地址，启动时会迁移到 Muse 同步并清空旧 Gitee 令牌。也可以在设置中手动下载 `manifest.json` 和全部分片到本地目录，再选择该目录离线安装。
 
 这也是第 3 节「在线搜歌」调研后的建议路径：**新歌通过更新曲库进来**，
 用的是同一个服务、同一套播放链路，最稳。

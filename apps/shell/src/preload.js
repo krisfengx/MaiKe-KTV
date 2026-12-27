@@ -103,6 +103,8 @@ contextBridge.exposeInMainWorld('ktv', {
   catalogUpdate: {
     check: () => ipcRenderer.invoke('catalog:checkUpdate'),
     run: () => ipcRenderer.invoke('catalog:update'),
+    openMirror: () => ipcRenderer.invoke('catalog:openMirror'),
+    status: () => ipcRenderer.invoke('catalog:syncStatus'),
   },
   app: {
     paths: () => ipcRenderer.invoke('app:paths'),
