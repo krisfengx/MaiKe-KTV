@@ -35,8 +35,8 @@
 
     <main class="main" :style="mainStyle">
       <section class="left">
-        <div class="stage"><VideoStage :active="hasVideo && !modalOpen" :audio="hasMedia && !hasVideo" :song="status.song" :lan-info="lanInfo" :lyric-line="currentLine" :next-line="nextLine" :lyric-lines="audioLyricLines" :lyric-index="audioLyricIndex" :lyric-status="audioLyricStatus" :lyric-words="audioLyricWords" :lyric-time="status.time" :lyric-offset-ms="effectiveLyricOffset" :playing="status.playing" :show-lyrics="lyricsOnVideo" :fullscreen="fullscreen" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" :lyric-font-scale="lyricFontScale" :vinyl-scale="vinylScale" :audio-bg-blur="audioBgBlur" :audio-bg-opacity="audioBgOpacity" @open-lan="openLan" @seek-line="seekLyricLine" /></div>
-        <LyricsBar v-show="!fullscreen && showLyrics" :song-id="status.song?.id || ''" :time="status.time" :offset-ms="effectiveLyricOffset" :playing="status.playing && status.stateName === 'Playing'" :lyric-mode="lyricMode" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" @line="onLyricLine" @lines="onLyricLines" />
+        <div class="stage"><VideoStage :active="hasVideo && !modalOpen" :audio="hasMedia && !hasVideo" :song="status.song" :lan-info="lanInfo" :lyric-line="currentLine" :next-line="nextLine" :lyric-lines="audioLyricLines" :lyric-index="audioLyricIndex" :lyric-status="audioLyricStatus" :lyric-words="audioLyricWords" :lyric-pitch="audioPitchNotes" :pitch-status="audioPitchStatus" :pitch-detect="pitchDetect || lyricMode === 'pitch'" :lyric-time="status.time" :lyric-offset-ms="effectiveLyricOffset" :playing="status.playing" :show-lyrics="lyricsOnVideo" :fullscreen="fullscreen" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" :lyric-font-scale="lyricFontScale" :vinyl-scale="vinylScale" :audio-bg-blur="audioBgBlur" :audio-bg-opacity="audioBgOpacity" @open-lan="openLan" @seek-line="seekLyricLine" /></div>
+        <LyricsBar v-show="!fullscreen && showLyrics" :song-id="status.song?.id || ''" :time="status.time" :offset-ms="effectiveLyricOffset" :playing="status.playing && status.stateName === 'Playing'" :lyric-mode="lyricMode" :pitch-detect="pitchDetect" :lyric-color="lyricColor" :lyric-next-color="lyricNextColor" @line="onLyricLine" @lines="onLyricLines" />
         <PlayerControls
           :song-name="displayName"
           :song-singer="displaySinger"
@@ -204,6 +204,7 @@ const showLyrics = ref(true)
 const lyricsOnVideo = ref(true)
 // 歌词模式：auto（有逐字用逐字、缺失回退逐行）/ word / line
 const lyricMode = ref('auto')
+const pitchDetect = ref(false)
 // 歌词偏移（毫秒）：之前只作用于 ASS 字幕，界面里的歌词条/视频歌词没跟着走
 const lyricsOffsetMs = ref(0)
 const songLyricOffsets = ref({})
@@ -268,6 +269,8 @@ const nextLine = ref('')         // 下一行预览（音频播放时显示在�
 const audioLyricLines = ref([])  // 音频播放模式左右分栏右侧的完整歌词
 const audioLyricIndex = ref(-1)
 const audioLyricWords = ref([])
+const audioPitchNotes = ref([])  // 逐字目标音高（音频分栏用）
+const audioPitchStatus = ref('') // 音高分析进度/失败原因（显示在音频舞台歌词下方）
 const audioLyricStatus = ref('')
 let lastVideoLine = null
 const pickerOpen = ref(false)
@@ -602,10 +605,14 @@ async function resetLyricOffset() {
 }
 
 async function setLyricMode(mode) {
-  const next = mode === 'line' ? 'line' : 'word'
+  const next = mode === 'line' ? 'line' : mode === 'pitch' ? 'pitch' : 'word'
   lyricMode.value = next
-  try { await bridge.settings.update({ lyricMode: next }) } catch { /* 忽略 */ }
-  showToast(next === 'line' ? '歌词已切到逐行模式' : '歌词已切到逐字模式（有逐字时优先逐字）', 'ok', 2200)
+  const patch = { lyricMode: next }
+  if (next === 'pitch') { pitchDetect.value = true; patch.pitchDetect = true }
+  try { await bridge.settings.update(patch) } catch { /* 忽略 */ }
+  showToast(next === 'line' ? '歌词已切到逐行模式'
+    : next === 'pitch' ? '音高模式：逐字显示原唱目标音高'
+      : '歌词已切到逐字模式（有逐字时优先逐字）', 'ok', 2200)
 }
 
 async function importLyrics() {
@@ -649,11 +656,13 @@ async function onLyricLine(text, next) {
   try { await bridge.lyrics.setVideoText(want) } catch { /* 忽略 */ }
 }
 
-function onLyricLines(lines, index, statusText, wordRows) {
+function onLyricLines(lines, index, statusText, wordRows, wordLevel, pitchNotes, pitchStatus) {
   audioLyricLines.value = Array.isArray(lines) ? lines : []
   audioLyricIndex.value = Number.isInteger(index) ? index : -1
   audioLyricStatus.value = statusText || ''
   audioLyricWords.value = Array.isArray(wordRows) ? wordRows : []
+  audioPitchNotes.value = Array.isArray(pitchNotes) ? pitchNotes : []
+  audioPitchStatus.value = pitchStatus || ''
 }
 
 /**
@@ -683,6 +692,9 @@ async function onSettingsChanged() {
     }
     if (typeof s.lyricMode === 'string' && s.lyricMode !== lyricMode.value) {
       lyricMode.value = s.lyricMode; changed = true
+    }
+    if (typeof s.pitchDetect === 'boolean' && s.pitchDetect !== pitchDetect.value) {
+      pitchDetect.value = s.pitchDetect; changed = true
     }
     if (typeof s.lyricsOffsetMs === 'number' && s.lyricsOffsetMs !== lyricsOffsetMs.value) {
       lyricsOffsetMs.value = s.lyricsOffsetMs; changed = true
@@ -791,6 +803,7 @@ onMounted(async () => {
     if (typeof s.showLyrics === 'boolean') showLyrics.value = s.showLyrics
     if (typeof s.lyricsOnVideo === 'boolean') lyricsOnVideo.value = s.lyricsOnVideo
     if (typeof s.lyricMode === 'string') lyricMode.value = s.lyricMode
+    if (typeof s.pitchDetect === 'boolean') pitchDetect.value = s.pitchDetect
     if (typeof s.lyricsOffsetMs === 'number') lyricsOffsetMs.value = s.lyricsOffsetMs
     if (s.songLyricOffsets && typeof s.songLyricOffsets === 'object') songLyricOffsets.value = s.songLyricOffsets
     if (s.autoLyricOffsets && typeof s.autoLyricOffsets === 'object') autoLyricOffsets.value = s.autoLyricOffsets

@@ -81,7 +81,7 @@ KTV 常配遥控器，不能只靠鼠标。`ContextMenu.vue` 现在：
 - **下载并安装**：分片下载 -> 校验 md5/sha256 -> 原子替换，带进度条
 - 更新完成后提示重启应用生效
 
-当前默认曲库来源为 Muse 官方同步（RSA 登录 → `sqlite/sync` → 下载整库 gz → 校验 MD5 → 解压替换，30 天同步时效）；也可在设置页切到自定义来源，填 GitHub 公共镜像清单地址：
+当前默认曲库来源为 Muse 官方同步（连接曲库服务，无需账号；`sqlite/sync` → 下载整库 gz → 校验 MD5 → 解压替换，30 天同步时效）；也可在设置页切到自定义来源，填 GitHub 公共镜像清单地址：
 
 ```
 https://raw.githubusercontent.com/xiaodong97/maidong-ktv/master/database_publish/database/manifest.json

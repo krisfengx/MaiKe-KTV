@@ -15,7 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
-const { spawn } = require('child_process');
+const { spawn, fork } = require('child_process');
 const { pipeline } = require('stream/promises');
 const { app, BrowserWindow, ipcMain, screen, dialog, Menu, globalShortcut, shell, safeStorage, session } = require('electron');
 
@@ -41,10 +41,13 @@ if (!process.env.KTV_NODE_BIN) {
 }
 const { createPlayer, VideoSurface, cursorPos, leftButtonDown, windowRect } = require('@ktv/player');
 const ktvApi = require('@ktv/ktv-api');
-const { scanLibrary, resolveLocalMedia, listLocalFilenames } = require('./library');
+const { scanLibrary, resolveLocalMedia, listLocalFilenames, stableId } = require('./library');
 const { CatalogService } = require('./catalog');
 // 曲库安装管线：打包后它在 resources/app/services/catalog，不能用相对仓库路径
 const catalogInstaller = require(path.join(paths.catalogServiceDir(), 'src', 'install'));
+// 原唱逐字音高分析（Phonalyze 算法移植）：打包后 resources/app/services/pitch
+const pitchService = require(path.join(paths.catalogServiceDir(), '..', 'pitch'));
+const pitchWorkerPath = path.join(paths.catalogServiceDir(), '..', 'pitch', 'worker.js');
 const { PlaybackSupervisor } = require('./supervisor');
 const { LanServer } = require('./lanserver');
 const { PlatformAuthService, PLATFORM_INFO } = require('./platform-auth');
@@ -1331,7 +1334,53 @@ function readMediaMetaSafe(filePath) {
   try { return JSON.parse(fs.readFileSync(filePath + '.json', 'utf8')); } catch { return null; }
 }
 
-/** 删除媒体文件时同步清掉它对应的歌词缓存 */
+/** 音高缓存目录：<dataRoot>/lyrics/pitch */
+function pitchCacheDir() { return path.join(paths.P.dataRoot, 'lyrics', 'pitch'); }
+
+/** 按 songId 删除音高缓存文件（与歌词缓存同生命周期） */
+function deletePitchForIds(ids) {
+  let removed = 0;
+  const seen = new Set();
+  for (const raw of ids || []) {
+    const id = String(raw || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    // 该曲目正在后台分析：先停掉，避免分析完又把缓存写回来
+    if (pitchJob && pitchJob.songId === id) {
+      try { pitchJob.child?.kill(); } catch { /* 忽略 */ }
+      pitchJob = null;
+    }
+    try {
+      const p = pitchService.cachePath(paths.P.dataRoot, id);
+      if (fs.existsSync(p)) { fs.rmSync(p, { force: true }); removed += 1; }
+      try { fs.rmSync(p + '.tmp', { force: true }); } catch { /* 忽略 */ }
+    } catch { /* 忽略 */ }
+  }
+  return removed;
+}
+
+/** 删除媒体文件时同步清掉它的音高缓存：在线歌曲按 sidecar 的 songId，本地曲目按文件路径稳定 id */
+function deletePitchForMedia(filePath, meta = null) {
+  const m = meta || readMediaMetaSafe(filePath);
+  const ids = [];
+  if (m?.songId) ids.push(m.songId);
+  try { if (filePath) ids.push(stableId(path.resolve(String(filePath)))); } catch { /* 忽略 */ }
+  return deletePitchForIds(ids);
+}
+
+/** 清空全部音高缓存（清除缓存 / 清空歌词缓存时调用） */
+function clearAllPitchCache() {
+  const dir = pitchCacheDir();
+  let removed = 0;
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return 0; }
+  for (const name of names) {
+    try { fs.rmSync(path.join(dir, name), { force: true }); removed += 1; } catch { /* 忽略 */ }
+  }
+  return removed;
+}
+
+/** 删除媒体文件时同步清掉它对应的歌词缓存与音高缓存 */
 function deleteLyricsForMedia(filePath, meta = null) {
   if (!lyrics) return 0;
   const m = meta || readMediaMetaSafe(filePath);
@@ -1344,6 +1393,7 @@ function deleteLyricsForMedia(filePath, meta = null) {
   for (const t of targets) {
     try { removed += Number(lyrics.deleteCache(t)?.removed || 0); } catch { /* 单个失败不影响删除 */ }
   }
+  try { deletePitchForMedia(filePath, m); } catch { /* 音高缓存清理失败不影响主流程 */ }
   return removed;
 }
 
@@ -3514,6 +3564,90 @@ async function migrateCatalog() {
 
 // ─────────────────────── IPC ───────────────────────
 
+// ── 原唱逐字音高（离线分析，后台子进程）────────────────────────
+let pitchJob = null;   // { songId, child }，同一首歌不重复分析
+
+/** 找已缓存到本地的音频文件：当前播放的本地文件 / 曲库 filename 对应的缓存。 */
+function resolvePitchAudio(song) {
+  if (!song) return null;
+  if (song.filePath && path.isAbsolute(song.filePath) && fs.existsSync(song.filePath)) return song.filePath;
+  if (song.filename) {
+    const p = resolveMediaInRoots(song.filename);
+    if (p) return p;
+  }
+  // 在线歌曲的缓存按「歌名 - 歌手.ext」命名，同名 .json 侧车里记录 songId
+  const id = String(song.id || '');
+  if (id) {
+    for (const root of mediaRoots()) {
+      let names = [];
+      try { names = fs.readdirSync(root); } catch { continue; }
+      for (const name of names) {
+        if (!name.endsWith('.json')) continue;
+        try {
+          const meta = JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
+          const match = meta?.songId === id
+            || (song.lyricPlatform && song.lyricId
+              && meta?.lyricPlatform === song.lyricPlatform && meta?.lyricId === song.lyricId);
+          if (!match) continue;
+          const media = path.join(root, name.slice(0, -5));
+          if (fs.existsSync(media)) return media;
+        } catch { /* 忽略坏侧车 */ }
+      }
+    }
+  }
+  return null;
+}
+
+/** 在独立进程里分析原唱逐字音高，不阻塞播放与主进程。 */
+function startPitchAnalysis(songId) {
+  const dataRoot = paths.P.dataRoot;
+  return new Promise(async (resolve) => {
+    try {
+      if (pitchJob?.songId === songId) return resolve({ ok: false, error: '正在分析中', pending: true });
+      const cached = await pitchService.loadCache(dataRoot, songId);
+      if (cached) return resolve({ ok: true, ...cached, cached: true });
+      let song = currentSong && currentSong.id === songId ? currentSong : null;
+      if (!song && catalog && catalog.ready) {
+        try { song = await catalog.songById(songId); } catch { /* 忽略 */ }
+      }
+      const filePath = resolvePitchAudio(song);
+      if (!filePath) return resolve({ ok: false, error: '该曲目尚未缓存到本地，无法离线分析音高' });
+      if (!lyrics) return resolve({ ok: false, error: '歌词服务未就绪' });
+      const lr = await lyrics.get(song);
+      if (!lr?.ok || !lr.wordLevel || !Array.isArray(lr.words) || !lr.words.length) {
+        return resolve({ ok: false, error: '当前歌词没有逐字时间轴，无法做逐字音高' });
+      }
+      const env = { ...process.env };
+      delete env.NODE_OPTIONS;
+      delete env.ELECTRON_RUN_AS_NODE;
+      const child = fork(pitchWorkerPath, [], { env, silent: true, windowsHide: true });
+      pitchJob = { songId, child };
+      let done = false;
+      const finish = (r) => {
+        if (done) return;
+        done = true;
+        if (pitchJob?.child === child) pitchJob = null;
+        resolve(r);
+      };
+      child.on('message', (m) => {
+        if (m?.type === 'progress') {
+          try { win?.webContents.send('pitch:progress', { songId, percent: Math.round((m.p || 0) * 100) }); } catch { /* 忽略 */ }
+        } else if (m?.type === 'done') {
+          try { win?.webContents.send('pitch:ready', { songId, ...m.result }); } catch { /* 忽略 */ }
+          finish({ ok: true, ...m.result });
+        } else if (m?.type === 'error') {
+          finish({ ok: false, error: m.error || '音高分析失败' });
+        }
+      });
+      child.on('error', (e) => finish({ ok: false, error: e.message }));
+      child.on('exit', (code) => { if (!done) finish({ ok: false, error: `音高分析进程退出 (${code})` }); });
+      child.send({ filePath, wordLines: lr.words, dataRoot, songId });
+    } catch (e) {
+      resolve({ ok: false, error: e.message });
+    }
+  });
+}
+
 function registerIpc() {
   ipcMain.handle('library:defaultDir', () => MEDIA_BASE);
   ipcMain.handle('library:scan', () => {
@@ -4151,6 +4285,16 @@ function registerIpc() {
     return r;
   });
 
+  // ── 原唱逐字音高 ──
+  ipcMain.handle('pitch:get', async (_e, songId) => {
+    if (!songId) return { ok: false, error: '缺少曲目' };
+    try {
+      const data = await pitchService.loadCache(paths.P.dataRoot, songId);
+      return data ? { ok: true, ...data } : { ok: false, error: 'NO_CACHE' };
+    } catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('pitch:analyze', async (_e, songId) => startPitchAnalysis(songId));
+
   /** 选 AI 分离插件（.cmd/.bat/.exe/.ps1 都认） */
   ipcMain.handle('separator:install', async () => {
     const script = separatorSetupScript();
@@ -4257,22 +4401,30 @@ function registerIpc() {
         try { covers?.removeForMedia(full); } catch { /* 忽略 */ }
       }
     }
-    // 没有对应媒体缓存也按 songId 清掉封面条目，避免残留孤儿封面
+    // 没有对应媒体缓存也按 songId 清掉封面条目与音高缓存，避免残留孤儿数据
     try { covers?.removeById(songId); } catch { /* 忽略 */ }
+    let pitchRemoved = 0;
+    try { pitchRemoved = deletePitchForIds([songId]); } catch { /* 忽略 */ }
     if (removed === 0) {
       try { lyricsRemoved += Number(lyrics?.deleteCache(songId)?.removed || 0); } catch { /* 忽略 */ }
     }
     invalidateCacheStats();
-    return { ok: true, removed, lyricsRemoved };
+    return { ok: true, removed, lyricsRemoved, pitchRemoved };
   });
 
   ipcMain.handle('cache:removeFile', (_e, filename) => {
     if (!downloads) return { ok: false, error: '下载管理器未就绪' };
-    let mediaMeta = readMediaMetaSafe(filename);
+    const base = path.basename(String(filename || ''));
+    // 下载管理器只给文件名，sidecar 要按媒体根目录里的真实路径读，才拿得到 songId 去清歌词/音高缓存
+    let mediaFull = '';
+    for (const root of mediaRoots()) {
+      const p = path.join(root, base);
+      try { if (fs.statSync(p).isFile()) { mediaFull = p; break; } } catch { /* 继续找 */ }
+    }
+    let mediaMeta = mediaFull ? readMediaMetaSafe(mediaFull) : readMediaMetaSafe(filename);
     let r = downloads.removeFile(filename);
     // 下载管理器默认只管视频缓存；音频缓存里同名文件要在这里兜底删除
     if (!r.ok && /文件不存在/.test(r.error || '')) {
-      const base = path.basename(String(filename || ''));
       let gone = 0;
       for (const root of mediaRoots()) {
         const full = path.join(root, base);
@@ -4282,20 +4434,24 @@ function registerIpc() {
             fs.rmSync(full, { force: true });
             fs.rmSync(full + '.json', { force: true });
             gone += 1;
+            mediaFull = full;
             deleteLyricsForMedia(full, mediaMeta);
           }
         } catch { /* 不存在就跳过 */ }
       }
       if (gone) r = { ok: true, removed: gone };
+    } else if (r.ok && mediaFull) {
+      // 视频缓存删掉了，旁路 sidecar 也一起清，避免留下孤儿元数据
+      try { fs.rmSync(mediaFull + '.json', { force: true }); } catch { /* 忽略 */ }
     }
     if (r.ok) {
       // 删掉的正好是当前这首的分离伴奏，就把记账一起清掉，免得下次切伴唱扑空
-      if (accompanimentSource && path.basename(accompanimentSource) === path.basename(String(filename))) {
+      if (accompanimentSource && path.basename(accompanimentSource) === base) {
         accompanimentSource = null;
       }
     }
-    if (r.ok) deleteLyricsForMedia(filename, mediaMeta);
-    if (r.ok) { try { covers?.removeForMedia(filename); } catch { /* 忽略 */ } }
+    if (r.ok) deleteLyricsForMedia(mediaFull || filename, mediaMeta);
+    if (r.ok) { try { covers?.removeForMedia(mediaFull || filename); } catch { /* 忽略 */ } }
     if (r.ok) invalidateCacheStats();
     return r;
   });
@@ -4353,9 +4509,11 @@ function registerIpc() {
     downloads?.clearFinished?.();
     let lyricsRemoved = 0;
     try { lyricsRemoved = Number(lyrics?.clearAllCache?.()?.removed || 0); } catch { /* 忽略 */ }
+    let pitchRemoved = 0;
+    try { pitchRemoved = clearAllPitchCache(); } catch { /* 忽略 */ }
     try { covers?.clearAll(); } catch { /* 忽略 */ }
     invalidateCacheStats();
-    return { ok: true, removed, bytes, lyricsRemoved };
+    return { ok: true, removed, bytes, lyricsRemoved, pitchRemoved };
   });
 
   // ── 音频分离 ──

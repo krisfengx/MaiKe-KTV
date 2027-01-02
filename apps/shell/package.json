@@ -48,6 +48,10 @@
         "to": "app/services/catalog/src"
       },
       {
+        "from": "../../services/pitch",
+        "to": "app/services/pitch"
+      },
+      {
         "from": "../../services/catalog/package.json",
         "to": "app/services/catalog/package.json"
       },

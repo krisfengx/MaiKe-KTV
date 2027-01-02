@@ -174,8 +174,10 @@ function emptyState() {
       // 把歌词画进**视频画面里**（ASS 字幕：居中 + 滚动 + 逐字上色）。
       // 视频是原生子窗口、盖在 HTML 之上，HTML 叠不上去，只能让播放器自己画。
       lyricsOnVideo: true,
-      // 歌词模式：auto（有逐字用逐字、没有回退逐行）/ word（强制逐字）/ line（强制逐行）
+      // 歌词模式：auto（有逐字用逐字、没有回退逐行）/ word（强制逐字）/ line（强制逐行）/ pitch（逐字 + 原唱音高）
       lyricMode: 'auto',
+      // 音高检测开关：开启后在底部歌词条逐字显示原唱目标音高（离线分析本地缓存音频）
+      pitchDetect: false,
       // 歌词颜色：当前行/已唱字、下一行/未唱字（同时用于画面 ASS 字幕）
       lyricColor: '#27cca4',
       lyricNextColor: '#96acce',

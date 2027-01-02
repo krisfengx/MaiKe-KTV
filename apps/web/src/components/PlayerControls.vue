@@ -58,13 +58,14 @@
       >词</button>
       <select
         class="lyric-mode-sel"
-        :value="lyricMode === 'line' ? 'line' : 'word'"
+        :value="lyricMode === 'line' ? 'line' : lyricMode === 'pitch' ? 'pitch' : 'word'"
         :disabled="!hasMedia"
-        title="歌词显示方式：逐字优先 / 逐行"
+        title="歌词显示方式：逐字优先 / 逐行 / 音高"
         @change="$emit('lyricMode', $event.target.value)"
       >
         <option value="word">逐字</option>
         <option value="line">逐行</option>
+        <option value="pitch">音高</option>
       </select>
       <div class="more-wrap">
         <button class="more-btn" :class="{ active: moreOpen }" title="歌词偏移与更多操作"

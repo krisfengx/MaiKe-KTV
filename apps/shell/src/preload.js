@@ -142,6 +142,20 @@ contextBridge.exposeInMainWorld('ktv', {
       return () => ipcRenderer.removeListener('lyrics:wordsReady', handler);
     },
   },
+  pitch: {
+    get: (songId) => ipcRenderer.invoke('pitch:get', songId),
+    analyze: (songId) => ipcRenderer.invoke('pitch:analyze', songId),
+    onReady: (cb) => {
+      const handler = (_e, data) => cb(data);
+      ipcRenderer.on('pitch:ready', handler);
+      return () => ipcRenderer.removeListener('pitch:ready', handler);
+    },
+    onProgress: (cb) => {
+      const handler = (_e, data) => cb(data);
+      ipcRenderer.on('pitch:progress', handler);
+      return () => ipcRenderer.removeListener('pitch:progress', handler);
+    },
+  },
   cache: {
     dir: () => ipcRenderer.invoke('cache:dir'),
     pickDir: () => ipcRenderer.invoke('cache:pickDir'),

@@ -151,9 +151,17 @@
                 <button :class="{ on: !s.lyricMode || s.lyricMode === 'auto' }" @click="set('lyricMode', 'auto')">自动（推荐）</button>
                 <button :class="{ on: s.lyricMode === 'word' }" @click="set('lyricMode', 'word')">逐字</button>
                 <button :class="{ on: s.lyricMode === 'line' }" @click="set('lyricMode', 'line')">逐行</button>
+                <button :class="{ on: s.lyricMode === 'pitch' }" @click="choosePitchMode">音高</button>
               </div>
             </div>
-            <p class="hint">自动：有逐字用逐字，没有就退回逐行。强制逐字时若该平台没有逐字数据，仍会退回逐行。</p>
+            <div class="row">
+              <label>音高检测</label>
+              <div class="seg">
+                <button :class="{ on: !!s.pitchDetect }" @click="set('pitchDetect', true)">开启</button>
+                <button :class="{ on: !s.pitchDetect }" @click="set('pitchDetect', false)">关闭</button>
+              </div>
+            </div>
+            <p class="hint">自动：有逐字用逐字，没有就退回逐行。强制逐字时若该平台没有逐字数据，仍会退回逐行。开启<b>音高检测</b>（或选「音高」模式）后，会在底部歌词条逐字显示原唱目标音名；首次需对已缓存到本地的音频做一次离线分析，没有本地音频或没有逐字歌词时不显示。</p>
             <p class="hint">
               两个是<b>独立开关</b>，可以只开一个、都开、都关。
               <b>默认只开「画面内」</b>——MV 往往自带歌词，底下再叠一条会重复。
@@ -369,7 +377,7 @@
               </div>
             </div>
             <p class="hint">
-              <b>Muse 曲库</b>：官方 Muse 曲库同步（登录 → 下载整库压缩包 → 校验 MD5 → 解压替换），
+              <b>Muse 曲库</b>：连接 Muse 曲库服务自动同步（无需账号或令牌：获取同步信息 → 下载整库压缩包 → 校验 MD5 → 解压替换），
               歌手/语种分类齐全，但 MV 片源本身带周期性损坏包，视频可能卡（同一首换在线源就顺）。<b>在线源</b>：直接搜网易云/酷我，视频流畅，冷门歌可能搜不到。<br />
               两个模式<b>互斥</b>：右侧页签会整块换掉，切到哪个就只有哪个的搜索入口，不会混着点。
             </p>
@@ -621,7 +629,7 @@
             </div>
             <template v-if="isMuseSource">
               <p class="hint">
-                默认使用 <b>Muse 官方曲库同步</b>：登录 → 获取同步信息 → 下载整库压缩包 → 校验 MD5 → 解压并替换本地曲库。
+                默认使用 <b>Muse 官方曲库同步</b>：无需账号或令牌，程序自动连接曲库服务 → 获取同步信息 → 下载整库压缩包 → 校验 MD5 → 解压并替换本地曲库。
                 启动时若本地曲库可用且距上次同步已满 <b>{{ syncInfo.ttlDays || 30 }} 天</b>，会自动检查并同步；也可以点“检查更新”手动检查。
               </p>
               <div class="row">
@@ -837,7 +845,8 @@ const DEFAULTS = {
   cacheAudioDefault: true,
   cacheVideoDefault: true,
   lyricsOnVideo: true,
-  lyricMode: 'auto',     // auto（优先逐字、缺失回退逐行）| word | line
+  lyricMode: 'auto',     // auto（优先逐字、缺失回退逐行）| word | line | pitch
+  pitchDetect: false,    // 逐字显示原唱目标音高
   lyricColor: '#27cca4',     // 当前行/已唱字
   lyricNextColor: '#96acce', // 下一行/未唱字
   lyricFontScale: 1,
@@ -1136,6 +1145,15 @@ function addMvRow() {
 function removeMvRow(i) {
   if (mvRows.value.length <= 1) return
   updateMvRows(mvRows.value.filter((_, idx) => idx !== i))
+}
+
+async function choosePitchMode() {
+  s.value = { ...s.value, lyricMode: 'pitch', pitchDetect: true }
+  await bridge.settings.update({ lyricMode: 'pitch', pitchDetect: true })
+  s.value = await bridge.settings.get()
+  savedText.value = '已保存'
+  setTimeout(() => { savedText.value = '' }, 1500)
+  emit('changed')
 }
 
 async function set(key, value) {

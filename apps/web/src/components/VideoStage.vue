@@ -25,7 +25,7 @@
                 v-for="l in lyricWindow"
                 :key="l.index"
                 class="lyric-line"
-                :class="{ cur: l.index === lyricIndex, near: Math.abs(l.index - lyricIndex) === 1 }"
+                :class="{ cur: l.index === lyricIndex, near: Math.abs(l.index - lyricIndex) === 1, 'has-pitch': pitchDetect && l.index === lyricIndex && wordSpansFor(l.index).some(w => w.pitch) }"
                 @click="onLyricClick(l)"
               >
                 <template v-if="l.index === lyricIndex && wordSpansFor(l.index).length">
@@ -35,12 +35,13 @@
                     class="w-word"
                     :class="'is-' + w.state"
                     :style="{ '--fill': (w.progress * 100).toFixed(1) + '%' }"
-                  >{{ w.text }}</span>
+                  >{{ w.text }}<sub v-if="w.pitch" class="w-pitch" :class="w.pitch.tone">{{ w.pitch.name }}</sub></span>
                 </template>
                 <template v-else>{{ l.text }}</template>
               </div>
             </div>
             <div v-else class="lyrics-empty">{{ lyricStatus || '暂无歌词' }}</div>
+            <div v-if="pitchDetect && pitchStatus" class="pitch-status">{{ pitchStatus }}</div>
           </div>
         </div>
       </template>
@@ -73,6 +74,9 @@ const props = defineProps({
   lyricIndex: { type: Number, default: -1 },
   lyricStatus: { type: String, default: '' },
   lyricWords: { type: Array, default: () => [] },
+  lyricPitch: { type: Array, default: () => [] },
+  pitchDetect: { type: Boolean, default: false },
+  pitchStatus: { type: String, default: '' }, // 音高分析进度/失败原因：分析中或无缓存时给用户明确反馈
   lyricTime: { type: Number, default: 0 },
   lyricOffsetMs: { type: Number, default: 0 }, // 与 ASS/歌词条共用的歌词偏移
   lyricColor: { type: String, default: '#27cca4' },
@@ -146,6 +150,15 @@ onBeforeUnmount(() => { stopSmooth(); clearTimeout(lyricLockTimer) })
  * 这里按同样的口径算出 0~1 的 progress，让音频模式也是逐帧扫色，
  * 不再是一个字到点才整字变色。
  */
+const pitchByTime = computed(() => {
+  const map = new Map()
+  if (!props.pitchDetect) return map
+  for (const n of props.lyricPitch || []) {
+    if (n?.pitch && String(n.text || '').trim()) map.set(Math.round(Number(n.t) || 0), n.pitch)
+  }
+  return map
+})
+
 function wordSpansFor(index) {
   const row = props.lyricWords?.[index]
   if (!row || !Array.isArray(row.words) || !row.words.length) return []
@@ -154,10 +167,14 @@ function wordSpansFor(index) {
     const start = Number(w.t) || 0
     const dur = Math.max(1, Number(w.d) || 0)
     const progress = Math.max(0, Math.min(1, (t - start) / dur))
+    const p = (props.pitchDetect && String(w.text || '').trim())
+      ? pitchByTime.value.get(Math.round(start)) : null
+    const cents = Number(p?.cents) || 0
     return {
       text: w.text,
       progress,
       state: progress >= 1 ? 'done' : progress > 0 ? 'now' : 'todo',
+      pitch: p ? { ...p, tone: cents < -25 ? 'flat' : cents > 25 ? 'sharp' : 'exact' } : null,
     }
   })
 }
@@ -350,7 +367,15 @@ watch(() => [props.audio, props.showLyrics, props.lyricLines.length, props.fulls
 .audio-meta { text-align: center; min-width: 0; max-width: 100%; }
 .audio-meta .ph-title { font-size: clamp(17px, 1.8vw, 24px); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audio-meta .ph-sub { margin-top: 5px; font-size: clamp(12px, 1.2vw, 15px); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lyrics-side { min-width: 0; height: 100%; display: flex; align-items: center; justify-content: flex-start; overflow: hidden; }
+.lyrics-side { min-width: 0; height: 100%; display: flex; align-items: center; justify-content: flex-start; overflow: hidden; position: relative; }
+.pitch-status {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+  max-width: 92%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 3px 12px; border-radius: 999px;
+  font-size: 12px; color: var(--text-2, #cbd5e1);
+  background: rgba(0, 0, 0, .45); border: 1px solid rgba(255, 255, 255, .08);
+  pointer-events: none;
+}
 .lyric-lines { display: flex; flex-direction: column; gap: clamp(10px, 1.4vw, 18px); width: 100%; }
 .lyric-line {
   font-size: calc(clamp(16px, 1.8vw, 26px) * var(--lyric-scale, 1)); line-height: 1.35; color: var(--lyric-next, #b9c8dd);
@@ -381,8 +406,11 @@ watch(() => [props.audio, props.showLyrics, props.lyricLines.length, props.fulls
     drop-shadow(-1.5px -1.5px 0 rgba(0,0,0,.9));
   animation: lyric-cur-in .26s ease-out;
 }
+.lyric-line.cur.has-pitch { overflow: visible; padding-top: 14px; }
 /* progress 由 rAF 每帧写入 --fill，字内部平滑扫色；不要再加 transition 叠加延迟 */
 .lyric-line.cur .w-word {
+  position: relative;
+  display: inline-block;
   color: transparent;
   background-image: linear-gradient(90deg,
     var(--lyric-sung) 0 var(--fill), var(--lyric-unsung) var(--fill) 100%);
@@ -390,6 +418,25 @@ watch(() => [props.audio, props.showLyrics, props.lyricLines.length, props.fulls
   background-clip: text;
   -webkit-text-fill-color: transparent;
 }
+/* 逐字目标音高角标：定位在字正上方，不占字间空隙；偏高/偏低用冷暖色区分 */
+.lyric-line.cur .w-word .w-pitch {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  transform: translateX(-50%);
+  margin: 0 0 1px;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: super;
+  background: none;
+  color: #ffd166;
+  -webkit-text-fill-color: #ffd166;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .9);
+}
+.lyric-line.cur .w-word .w-pitch.flat { color: #7ec8ff; -webkit-text-fill-color: #7ec8ff; }
+.lyric-line.cur .w-word .w-pitch.sharp { color: #ff8a8a; -webkit-text-fill-color: #ff8a8a; }
 @keyframes lyric-cur-in {
   from { opacity: .25; transform: translateY(10px) scale(1.02); }
   to { opacity: 1; transform: translateY(0) scale(1.02); }
